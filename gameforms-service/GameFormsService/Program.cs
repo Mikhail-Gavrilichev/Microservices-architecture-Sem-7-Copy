@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using GameFormsService.Data;
 using GameFormsService.Services;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
 var connectionString = builder.Configuration.GetConnectionString("Default")
@@ -24,10 +25,19 @@ app.Use(async (context, next) =>
         context.Response.StatusCode = ex.StatusCode;
         await context.Response.WriteAsJsonAsync(new { error = ex.Message });
     }
-    catch (DbUpdateException)
+    catch (PostgresException ex) when (ex.SqlState is "40001" or "23505" or "40P01")
     {
         context.Response.StatusCode = 409;
-        await context.Response.WriteAsJsonAsync(new { error = "Конфликт данных: запись уже существует или нарушена связь с другой записью." });
+        await context.Response.WriteAsJsonAsync(new { error = "Конфликт PostgreSQL при параллельном изменении данных. Обновите страницу и повторите операцию." });
+    }
+    catch (DbUpdateException ex)
+    {
+        context.Response.StatusCode = 409;
+        var inner = ex.GetBaseException() as PostgresException;
+        var message = inner?.SqlState is "40001" or "23505" or "40P01"
+            ? "Конфликт PostgreSQL при параллельном изменении данных. Обновите страницу и повторите операцию."
+            : "Конфликт данных: запись уже существует или нарушена связь с другой записью.";
+        await context.Response.WriteAsJsonAsync(new { error = message });
     }
 });
 
@@ -45,3 +55,6 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.Run();
+
+// Точка входа для интеграционных тестов (WebApplicationFactory).
+public partial class Program;

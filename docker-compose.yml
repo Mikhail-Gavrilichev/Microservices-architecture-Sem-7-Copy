@@ -7,7 +7,7 @@ name: microservices-sem7
 #   Checking   (проверка работ жюри)    frontend http://localhost:8091  backend http://localhost:8090
 #
 # Каждый микросервис по-прежнему использует свою собственную базу PostgreSQL
-# и свои Dockerfile — backend и его API не изменялись.
+# и свои Dockerfile.
 services:
   # ---------------------------------------------------------------- GameForms
   gameforms-db:
@@ -72,6 +72,7 @@ services:
       dockerfile: CheckingService/Dockerfile
     environment:
       ASPNETCORE_ENVIRONMENT: Production
+      GameFormsUrl: ${GAMEFORMS_URL:-http://gameforms-backend:8080}
       ConnectionStrings__Default: "Host=checking-db;Port=5432;Database=checking_db;Username=checking_user;Password=${CHECKING_DB_PASSWORD:-checking_dev_password}"
     volumes:
       - checking_photos:/app/photos

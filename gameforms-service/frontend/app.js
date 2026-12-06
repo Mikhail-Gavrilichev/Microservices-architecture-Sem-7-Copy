@@ -76,7 +76,7 @@ function printView(id) {
   const detail = state.details[id]; const game = state.games.find(g => g.id === detail.gameId);
   const rows = detail.forms.map((f, index) => {
     const task = state.tasks.find(t => t.id === f.taskId);
-    return `<section style="padding:24px 0;border-bottom:1px solid #bbb;break-inside:avoid"><h2>${index + 1}. ${escapeHtml(task?.title || f.taskTitle)} <small style="font-weight:normal">(${task?.points ?? 1} балл.)</small></h2><p style="white-space:pre-wrap">${escapeHtml(task?.condition || '')}</p><div style="margin-top:42px">Ответ: _________________________________________________________</div></section>`;
+    return `<section style="padding:24px 0;border-bottom:1px solid #bbb;break-inside:avoid"><h2>Форма #${f.id} · ${index + 1}. ${escapeHtml(task?.title || f.taskTitle)} <small style="font-weight:normal">(${task?.points ?? 1} балл.)</small></h2><p style="white-space:pre-wrap">${escapeHtml(task?.condition || '')}</p><div style="margin-top:42px">Ответ: _________________________________________________________</div></section>`;
   }).join('');
   const popup = window.open('', '_blank'); if (!popup) { toast('Разрешите всплывающие окна для печати.', true); return; }
   popup.document.write(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Формы — ${escapeHtml(detail.teamId)}</title></head><body style="font-family:Arial,sans-serif;max-width:800px;margin:40px auto;padding:20px;color:#222"><h1>${escapeHtml(game?.name || 'Игра')}</h1><p>Команда: <b>${escapeHtml(detail.teamId)}</b> · Комплект #${id}</p><p>${escapeHtml(game?.formRules || '')}</p>${rows}</body></html>`);

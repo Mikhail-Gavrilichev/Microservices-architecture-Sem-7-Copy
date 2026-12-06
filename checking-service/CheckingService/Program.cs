@@ -8,6 +8,11 @@ var builder = WebApplication.CreateBuilder(args);
 var connection = builder.Configuration.GetConnectionString("Default")
     ?? throw new InvalidOperationException("Укажите ConnectionStrings__Default.");
 builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connection));
+builder.Services.AddHttpClient<IGameFormsClient, GameFormsClient>(client => client.BaseAddress =
+    new Uri(builder.Configuration["GameFormsUrl"] ?? "http://localhost:8080"));
+builder.Services.AddScoped<IPhotoStorage, PhotoStorage>();
+builder.Services.AddScoped<ICheckDispatcher, CheckDispatcher>();
+builder.Services.AddHostedService<QueueRecoveryService>(); // возобновление очереди после сбоя/перезапуска
 builder.Services.AddScoped<CheckingWorkflow>();
 builder.Services.AddControllers().AddJsonOptions(options =>
     options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
@@ -23,15 +28,19 @@ app.Use(async (context, next) =>
         context.Response.StatusCode = ex.Code;
         await context.Response.WriteAsJsonAsync(new { error = ex.Message });
     }
-    catch (DbUpdateException)
+    catch (PostgresException ex) when (ex.SqlState is "40001" or "23505" or "40P01")
     {
         context.Response.StatusCode = 409;
-        await context.Response.WriteAsJsonAsync(new { error = "Конфликт записи: проверка уже существует или жюри занято. Обновите данные." });
+        await context.Response.WriteAsJsonAsync(new { error = "Конфликт PostgreSQL при параллельном изменении данных. Обновите страницу и повторите операцию." });
     }
-    catch (PostgresException ex) when (ex.SqlState is "40001" or "23505")
+    catch (DbUpdateException ex)
     {
         context.Response.StatusCode = 409;
-        await context.Response.WriteAsJsonAsync(new { error = "Данные изменились одновременно с запросом. Обновите страницу и повторите операцию." });
+        var inner = ex.GetBaseException() as PostgresException;
+        var message = inner?.SqlState is "40001" or "23505" or "40P01"
+            ? "Конфликт PostgreSQL при параллельном изменении данных. Обновите страницу и повторите операцию."
+            : "Конфликт записи: проверка уже существует или жюри занято. Обновите данные.";
+        await context.Response.WriteAsJsonAsync(new { error = message });
     }
 });
 app.UseSwagger();
@@ -45,3 +54,6 @@ using (var scope = app.Services.CreateScope())
     await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.MigrateAsync();
 
 app.Run();
+
+// Точка входа для интеграционных тестов (WebApplicationFactory).
+public partial class Program;

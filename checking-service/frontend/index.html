@@ -86,7 +86,7 @@
         <select name="catalog" required></select>
       </label>
       <label class="field">Команда
-        <input name="teamId" required maxlength="100" placeholder="team-01">
+        <input name="teamId" readonly placeholder="Выберите форму">
       </label>
       <label class="field grow">Ответ
         <textarea name="answer" rows="2" required placeholder="Ответ на задачу"></textarea>
@@ -97,6 +97,11 @@
 
     <h3>Мои решения <span class="muted" id="subCount"></span></h3>
     <div class="list" id="subList"></div>
+    <div class="row" id="subPagination" hidden>
+      <button type="button" class="btn ghost small" id="subPrev">Новые решения</button>
+      <span class="muted" id="subPageInfo"></span>
+      <button type="button" class="btn ghost small" id="subNext">Старые решения</button>
+    </div>
   </section>
 
   <!-- Организатор -->
@@ -179,6 +184,7 @@
   <form id="validateForm">
     <h2>Проверить фото</h2>
     <input type="hidden" name="submissionId">
+    <input type="hidden" name="photoVersion">
     <div id="validatePreview" class="photo-wrap"></div>
     <label class="checkbox"><input type="checkbox" name="readable"> Фото читаемо</label>
     <label class="checkbox"><input type="checkbox" name="visible"> Ответ участника виден</label>

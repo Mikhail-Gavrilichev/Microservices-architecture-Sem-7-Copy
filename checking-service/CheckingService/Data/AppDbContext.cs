@@ -12,6 +12,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<Submission>().HasIndex(x => x.FormId).IsUnique().HasFilter("\"GameName\" IS NOT NULL");
         modelBuilder.Entity<Submission>().Property(x => x.Status).HasConversion<string>().HasMaxLength(30);
         modelBuilder.Entity<CheckRequest>().Property(x => x.Status).HasConversion<string>().HasMaxLength(30);
         modelBuilder.Entity<Judge>().Property(x => x.Role).HasConversion<string>().HasMaxLength(30);
@@ -28,4 +29,12 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             .HasFilter("\"JudgeId\" IS NOT NULL AND \"Status\" IN ('Assigned', 'Accepted', 'Escalated')");
         modelBuilder.Entity<CheckResult>().HasIndex(x => x.CheckRequestId).IsUnique();
     }
+
+    // Блокировка строки на время транзакции: общая точка для сервиса проверки и диспетчера.
+    public Task<Submission?> LockSubmission(int id) =>
+        Submissions.FromSqlInterpolated($"SELECT * FROM \"Submissions\" WHERE \"Id\" = {id} FOR UPDATE").SingleOrDefaultAsync();
+
+    public Task<Judge?> LockJudge(int id) =>
+        Judges.FromSqlInterpolated($"SELECT * FROM \"Judges\" WHERE \"Id\" = {id} FOR UPDATE")
+            .AsNoTracking().SingleOrDefaultAsync();
 }

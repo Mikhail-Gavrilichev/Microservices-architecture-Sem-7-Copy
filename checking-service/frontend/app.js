@@ -39,6 +39,9 @@ const state = {
   judges: [],
   catalog: [],
   submissions: [],
+  submissionPage: 1,
+  submissionPageSize: 50,
+  submissionTotal: 0,
   queue: [],
   results: [],
   myChecks: [],
@@ -47,7 +50,7 @@ const state = {
   pool: [],             // работы текущей проверки
   idx: 0,
   finished: false,
-  previews: {},         // submissionId -> data URL только что загруженного файла
+  previews: {},         // версия фото (photoPath) -> data URL только что загруженного файла
   pendingPhoto: null,   // data URL выбранного, но ещё не загруженного файла
   serverOk: true,       // доступен ли backend (иначе работают только тестовые работы)
 };
@@ -159,16 +162,13 @@ async function loadCheck() {
   renderCheck();
 }
 
-/* Работы с сервера: свои активные проверки и (для старшего жюри) очередь эскалации. */
+/* Обе роли получают только собственные назначения. */
 async function fetchServerWork() {
   if (!state.judgeId) return 0;
   const checks = await api(`/judges/${state.judgeId}/checks`);
   state.myChecks = checks.filter((c) => c.status !== 'Completed' && c.status !== 'Declined');
   state.queue = [];
-  if (state.user.role === 'senior') {
-    const queue = await api('/checks/queue');
-    state.queue = queue.filter((c) => c.status === 'Escalated' && !c.judgeId);
-  }
+  // Назначение выполняет backend; свободная очередь доступна организатору.
   return mergeServerItems();
 }
 
@@ -273,7 +273,8 @@ function renderCheck() {
 }
 
 function metaText(item) {
-  const parts = ['Работа #' + item.id];
+  const parts = ['Работа #' + (item.check?.gameName ? item.formId : item.id)];
+  if (item.check?.gameName) parts.push(item.check.gameName);
   if (item.taskId) parts.push('Задача #' + item.taskId);
   if (item.kind === 'demo') parts.push('тест');
   else if (item.status) parts.push(STATUS_LABEL[item.status] || item.status);
@@ -385,19 +386,15 @@ async function decide(isCorrect) {
 async function completeOnServer(item, isCorrect) {
   if (!state.judgeId) throw new Error('Нет члена жюри на сервере. Создайте его кнопкой ниже.');
   const check = item.check;
-  let status = check.status;
-  if (status === 'Escalated' && !check.judgeId) {
-    await api(`/checks/${check.id}/escalate?seniorId=${state.judgeId}`, 'POST');
-    status = 'Escalated';
-  }
+  const status = check.status;
   if (status === 'Assigned' || status === 'Escalated') {
     await api(`/checks/${check.id}/accept`, 'POST', { judgeId: state.judgeId });
+    check.status = item.status = 'Accepted';
   }
   await api(`/checks/${check.id}/complete`, 'POST', {
     judgeId: state.judgeId,
     isCorrect,
-    pointsAwarded: isCorrect ? 1 : 0,
-    comment: '',
+    comment: '', // Баллы рассчитывает backend по сохранённой стоимости задачи.
   });
   check.status = 'Completed';
   item.status = 'Completed';
@@ -604,12 +601,14 @@ function updateDemoInfo() {
    УЧАСТНИК
    ===================================================================== */
 
-async function loadParticipant() {
+async function loadParticipant(page = state.submissionPage) {
   showView('participant');
   try {
-    const [catalog, submissions] = await Promise.all([api('/catalog/forms'), api('/submissions')]);
-    state.catalog = catalog;
-    state.submissions = submissions;
+    const result = await api(`/submissions?page=${page}&pageSize=${state.submissionPageSize}`);
+    state.submissions = result.items;
+    state.submissionPage = result.page;
+    state.submissionTotal = result.totalCount;
+    state.catalog = await api('/catalog/forms');
   } catch (error) {
     toast('Сервер недоступен: ' + error.message, true);
   }
@@ -621,7 +620,7 @@ function renderCatalog() {
   const select = $('#submitForm').elements.catalog;
   const previous = select.value;
   select.innerHTML = '<option value="">Выберите форму</option>'
-    + state.catalog.map((c) => `<option value="${c.formId}">Игра #${c.gameId} · Форма #${c.formId} · Задача #${c.taskId}</option>`).join('');
+    + state.catalog.map((c) => `<option value="${c.formId}">${esc(c.gameName)} · ${esc(c.teamId)} · Форма #${c.formId} · Задача #${c.taskId}</option>`).join('');
   select.value = previous;
   describeCatalog();
 }
@@ -629,21 +628,26 @@ function renderCatalog() {
 function describeCatalog() {
   const value = $('#submitForm').elements.catalog.value;
   const entry = state.catalog.find((c) => String(c.formId) === value);
+  $('#submitForm').elements.teamId.value = entry?.teamId || '';
   $('#catalogHint').textContent = entry ? 'Условие: ' + entry.condition : 'Выберите форму из каталога сервера.';
 }
 
 function renderSubmissions() {
   const list = state.submissions;
-  $('#subCount').textContent = list.length ? `всего: ${list.length}` : '';
-  const shown = list.slice(0, 50);
-  $('#subList').innerHTML = shown.length
-    ? shown.map(submissionItem).join('')
+  const pageCount = Math.max(1, Math.ceil(state.submissionTotal / state.submissionPageSize));
+  $('#subCount').textContent = state.submissionTotal ? `всего: ${state.submissionTotal}` : '';
+  $('#subList').innerHTML = list.length
+    ? list.map(submissionItem).join('')
     : '<p class="muted">Решений пока нет.</p>';
+  $('#subPagination').hidden = state.submissionTotal <= state.submissionPageSize;
+  $('#subPrev').disabled = state.submissionPage <= 1;
+  $('#subNext').disabled = state.submissionPage >= pageCount;
+  $('#subPageInfo').textContent = `Страница ${state.submissionPage} из ${pageCount}`;
 }
 
 function submissionItem(sub) {
   const status = STATUS_LABEL[sub.status] || sub.status;
-  const preview = state.previews[sub.id];
+  const preview = sub.photoPath ? state.previews[sub.photoPath] : null;
   const actions = [];
   if (['Created', 'PhotoInvalid', 'PhotoAttached'].includes(sub.status)) {
     actions.push(`<button class="btn ghost small" data-sub="photo" data-id="${sub.id}">${sub.status === 'Created' ? 'Загрузить фото' : 'Заменить фото'}</button>`);
@@ -675,13 +679,36 @@ function openPhotoDialog(id) {
 }
 
 function openValidateDialog(id) {
+  const sub = state.submissions.find((s) => s.id === id);
   const form = $('#validateForm');
   form.reset();
   form.elements.submissionId.value = id;
-  const preview = state.previews[id];
-  $('#validatePreview').innerHTML = preview
-    ? `<img class="thumb" src="${esc(preview)}" alt="Фотография решения">`
-    : '<div class="photo-empty">Предпросмотр доступен сразу после загрузки фото в этом браузере.</div>';
+  // Подтверждается ровно та версия файла, которую вернул сервер в списке решений.
+  // Предпросмотр загружается с сервера по этой же версии; до его показа подтверждение заблокировано.
+  const version = sub?.photoPath || '';
+  form.elements.photoVersion.value = version;
+  form.dataset.shownVersion = '';
+  const confirmButton = form.querySelector('.btn.primary');
+  confirmButton.disabled = true;
+  const box = $('#validatePreview');
+  if (!version) {
+    box.innerHTML = '<div class="photo-empty">Фото не найдено. Обновите список решений.</div>';
+  } else {
+    const img = document.createElement('img');
+    img.className = 'thumb';
+    img.alt = 'Фотография решения';
+    img.addEventListener('load', () => {
+      if (form.elements.photoVersion.value !== version) return; // диалог уже открыт для другой версии
+      form.dataset.shownVersion = version;
+      confirmButton.disabled = false;
+    });
+    img.addEventListener('error', () => {
+      if (form.elements.photoVersion.value !== version) return;
+      box.innerHTML = '<div class="photo-error">Не удалось показать эту версию фото: возможно, его заменили в другой вкладке. Обновите список решений.</div>';
+    });
+    img.src = `/api/submissions/${id}/photo?version=${encodeURIComponent(version)}`;
+    box.replaceChildren(img);
+  }
   $('#validateDialog').showModal();
 }
 
@@ -716,7 +743,8 @@ function renderOrganizer() {
   $('#judgeList').innerHTML = state.judges.length
     ? state.judges.map((j) => `<div class="item">
         <div class="item-head"><span class="item-title">#${j.id} · ${esc(j.name)}</span>
-        <span class="badge">${j.role === 'SeniorJudge' ? 'старшее жюри' : 'жюри'}${j.isAvailable ? '' : ' · недоступен'}</span></div>
+        <span class="badge">${j.role === 'SeniorJudge' ? 'старшее жюри' : 'жюри'}${j.isAvailable ? ' · доступен' : ' · недоступен'}</span></div>
+        <div class="item-actions"><button class="btn ghost small" data-judge="availability" data-id="${j.id}" data-available="${!j.isAvailable}">${j.isAvailable ? 'Сделать недоступным' : 'Сделать доступным'}</button></div>
       </div>`).join('')
     : '<p class="muted">Членов жюри пока нет.</p>';
 
@@ -791,6 +819,8 @@ $('#demoClearBtn').addEventListener('click', clearDemo);
 $('#demoResetBtn').addEventListener('click', resetProgress);
 
 $('#submitForm').elements.catalog.addEventListener('change', describeCatalog);
+$('#subPrev').addEventListener('click', () => loadParticipant(state.submissionPage - 1));
+$('#subNext').addEventListener('click', () => loadParticipant(state.submissionPage + 1));
 $('#submitForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -805,7 +835,7 @@ $('#submitForm').addEventListener('submit', async (event) => {
       answer: form.elements.answer.value,
     });
     form.reset();
-    await loadParticipant();
+    await loadParticipant(1);
     toast('Решение отправлено. Теперь загрузите фотографию.');
   } catch (error) { toast(error.message, true); }
 });
@@ -833,20 +863,29 @@ $('#photoForm').addEventListener('submit', async (event) => {
   data.append('file', file);
   data.append('photoFormId', form.elements.photoFormId.value);
   try {
-    await api(`/submissions/${id}/photo`, 'POST', data);
-    if (state.pendingPhoto) state.previews[id] = state.pendingPhoto;
+    const updated = await api(`/submissions/${id}/photo`, 'POST', data);
+    if (state.pendingPhoto && updated?.photoPath) state.previews[updated.photoPath] = state.pendingPhoto;
     $('#photoDialog').close();
     await loadParticipant();
     toast('Фото загружено. Подтвердите читаемость.');
-  } catch (error) { toast(error.message, true); }
+  } catch (error) {
+    $('#photoDialog').close();
+    await loadParticipant();
+    toast(error.message, true);
+  }
 });
 
 $('#validateForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const id = Number(form.elements.submissionId.value);
+  if (!form.elements.photoVersion.value || form.dataset.shownVersion !== form.elements.photoVersion.value) {
+    toast('Дождитесь показа фото: подтвердить можно только ту версию, которая видна в предпросмотре.', true);
+    return;
+  }
   try {
     await api(`/submissions/${id}/validate-photo`, 'POST', {
+      photoVersion: form.elements.photoVersion.value,
       isPhotoReadable: form.elements.readable.checked,
       isAnswerVisible: form.elements.visible.checked,
     });
@@ -866,7 +905,6 @@ $('#resubmitForm').addEventListener('submit', async (event) => {
   const id = Number(form.elements.submissionId.value);
   try {
     await api(`/submissions/${id}/resubmit`, 'POST', { answer: form.elements.answer.value });
-    delete state.previews[id];
     $('#resubmitDialog').close();
     await loadParticipant();
     toast('Ответ обновлён. Загрузите новое фото.');
@@ -899,6 +937,22 @@ document.addEventListener('click', async (event) => {
     if (subButton.dataset.sub === 'photo') openPhotoDialog(id);
     if (subButton.dataset.sub === 'validate') openValidateDialog(id);
     if (subButton.dataset.sub === 'resubmit') openResubmitDialog(id);
+    return;
+  }
+
+  const judgeButton = event.target.closest('[data-judge]');
+  if (judgeButton) {
+    judgeButton.disabled = true;
+    try {
+      await api(`/judges/${Number(judgeButton.dataset.id)}/availability`, 'PUT', {
+        isAvailable: judgeButton.dataset.available === 'true',
+      });
+      await loadOrganizer();
+      toast('Доступность обновлена; незавершённая работа освобождена для переназначения.');
+    } catch (error) {
+      toast(error.message, true);
+      judgeButton.disabled = false;
+    }
     return;
   }
 

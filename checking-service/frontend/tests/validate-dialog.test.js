@@ -1,0 +1,212 @@
+'use strict';
+/* Регрессия P1 (фото): предпросмотр в диалоге подтверждения и отправляемая версия совпадают.
+   Запуск: node --test checking-service/frontend/tests/
+   Настоящий app.js выполняется в vm с минимальной имитацией DOM; backend имитирует fetch. */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const SOURCE = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+
+class FakeElement {
+  constructor(tag = 'div') {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.listeners = {};
+    this.dataset = {};
+    this.hidden = false;
+    this.disabled = false;
+    this.value = '';
+    this.checked = false;
+    this.className = '';
+    this.textContent = '';
+    this.files = [];
+    this.open = false;
+    this._html = '';
+    this._sub = new Map();
+    this.elements = new Proxy({}, { get: (_, name) => this.child(`[name=${String(name)}]`) });
+    this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
+    this.style = {};
+  }
+  child(selector) {
+    if (!this._sub.has(selector)) this._sub.set(selector, new FakeElement());
+    return this._sub.get(selector);
+  }
+  get innerHTML() { return this._html; }
+  set innerHTML(value) { this._html = String(value); this.children = []; }
+  replaceChildren(...nodes) { this._html = ''; this.children = nodes; }
+  querySelector(selector) { return this.child(selector); }
+  querySelectorAll() { return []; }
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+  dispatch(type, extra = {}) {
+    const event = { type, target: this, currentTarget: this, preventDefault() {}, ...extra };
+    return Promise.all((this.listeners[type] || []).map((fn) => fn(event)));
+  }
+  reset() { for (const el of this._sub.values()) el.checked = false; }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+  focus() {}
+  closest() { return null; }
+  setAttribute(name, value) { this[name] = value; }
+}
+
+/** Имитация сервера «Вердикта»: одно решение, версия фото меняется при каждой загрузке. */
+function createServer() {
+  const server = {
+    sub: { id: 1, teamId: 'team-1', formId: 101, taskId: 5, answer: '42', photoPath: null, status: 'Created' },
+    validations: [],
+    uploads: 0,
+    async fetch(url, options = {}) {
+      const method = options.method || 'GET';
+      const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
+      if (method === 'GET' && url.startsWith('/api/submissions?')) {
+        return reply(200, { items: [{ ...server.sub }], page: 1, pageSize: 50, totalCount: 1 });
+      }
+      if (method === 'GET' && url === '/api/catalog/forms') return reply(200, []);
+      if (method === 'POST' && url === '/api/submissions/1/photo') {
+        server.upload();
+        return reply(200, { ...server.sub });
+      }
+      if (method === 'POST' && url === '/api/submissions/1/validate-photo') {
+        const body = JSON.parse(options.body);
+        server.validations.push(body);
+        if (body.photoVersion !== server.sub.photoPath) return reply(409, { error: 'Фото уже изменилось.' });
+        server.sub.status = 'AcceptedForChecking';
+        return reply(200, { ...server.sub });
+      }
+      return reply(404, { error: `unexpected ${method} ${url}` });
+    },
+    upload() {               // загрузка новой версии (в том числе из другой вкладки)
+      server.uploads += 1;
+      server.sub.photoPath = `v${server.uploads}.png`;
+      server.sub.status = 'PhotoAttached';
+    },
+  };
+  return server;
+}
+
+/** Одна вкладка браузера: отдельный document, localStorage и состояние app.js. */
+function openTab(server) {
+  const registry = new Map();
+  const document = {
+    querySelector(selector) {
+      if (!registry.has(selector)) registry.set(selector, new FakeElement());
+      return registry.get(selector);
+    },
+    querySelectorAll: () => [],
+    addEventListener() {},
+    createElement: (tag) => new FakeElement(tag),
+  };
+  const storage = new Map();
+  const context = {
+    document,
+    console,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    fetch: (url, options) => server.fetch(url, options),
+    FormData: class { append() {} },
+    FileReader: class { readAsDataURL(file) { this.result = `data:image/png;base64,${file.name}`; this.onload(); } },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    encodeURIComponent,
+    Number, String, Object, Array, JSON, Math, Date, Promise, Error,
+  };
+  vm.createContext(context);
+  vm.runInContext(SOURCE, context);
+  const $ = (selector) => document.querySelector(selector);
+  return {
+    $,
+    run: (code) => vm.runInContext(code, context),
+    loadList: () => vm.runInContext('loadParticipant(1)', context),
+    async uploadPhoto(fileName) {
+      const form = $('#photoForm');
+      vm.runInContext('openPhotoDialog(1)', context);
+      form.elements.file.files = [{ name: fileName }];
+      await form.elements.file.dispatch('change');
+      await form.dispatch('submit');
+    },
+    openValidate: () => vm.runInContext('openValidateDialog(1)', context),
+    previewImage: () => $('#validatePreview').children.find((n) => n.tagName === 'IMG') || null,
+    confirmButton: () => $('#validateForm').querySelector('.btn.primary'),
+    submitValidate() {
+      const form = $('#validateForm');
+      form.elements.readable.checked = true;
+      form.elements.visible.checked = true;
+      return form.dispatch('submit');
+    },
+  };
+}
+
+const versionOf = (img) => new URL(img.src, 'http://test').searchParams.get('version');
+
+test('две вкладки: диалог показывает и подтверждает одну и ту же версию фото', async () => {
+  const server = createServer();
+  const tab1 = openTab(server);
+  await tab1.loadList();
+  await tab1.uploadPhoto('A');                 // вкладка 1 загрузила фото A (локальный предпросмотр A)
+  assert.equal(server.sub.photoPath, 'v1.png');
+
+  server.upload();                             // вкладка 2 заменила фото на B
+  await tab1.loadList();                       // вкладка 1 обновила список: текущая версия — B
+  tab1.openValidate();
+
+  const form = tab1.$('#validateForm');
+  const img = tab1.previewImage();
+  assert.ok(img, 'предпросмотр должен загружаться с сервера, а не из локального кэша');
+  assert.equal(versionOf(img), 'v2.png');
+  assert.match(img.src, /^\/api\/submissions\/1\/photo\?version=/);
+  assert.equal(form.elements.photoVersion.value, versionOf(img));
+
+  // До показа этой версии подтверждение заблокировано и запрос не уходит.
+  assert.equal(tab1.confirmButton().disabled, true);
+  await tab1.submitValidate();
+  assert.equal(server.validations.length, 0);
+
+  await img.dispatch('load');
+  assert.equal(tab1.confirmButton().disabled, false);
+  await tab1.submitValidate();
+  assert.equal(server.validations.length, 1);
+  assert.equal(server.validations[0].photoVersion, versionOf(img));
+  assert.equal(server.sub.status, 'AcceptedForChecking');
+});
+
+test('после перезагрузки страницы диалог загружает предпросмотр текущей версии', async () => {
+  const server = createServer();
+  const before = openTab(server);
+  await before.loadList();
+  await before.uploadPhoto('A');
+
+  const reloaded = openTab(server);            // перезагрузка: локального кэша предпросмотров нет
+  await reloaded.loadList();
+  reloaded.openValidate();
+  const img = reloaded.previewImage();
+  assert.ok(img, 'после перезагрузки предпросмотр должен быть доступен');
+  assert.equal(versionOf(img), 'v1.png');
+  assert.equal(reloaded.$('#validateForm').elements.photoVersion.value, 'v1.png');
+  assert.equal(reloaded.confirmButton().disabled, true);
+
+  await img.dispatch('load');
+  await reloaded.submitValidate();
+  assert.deepEqual(server.validations.map((v) => v.photoVersion), ['v1.png']);
+});
+
+test('если показать версию не удалось, подтверждение остаётся заблокированным', async () => {
+  const server = createServer();
+  const tab = openTab(server);
+  await tab.loadList();
+  await tab.uploadPhoto('A');
+  await tab.loadList();
+  tab.openValidate();
+  const img = tab.previewImage();
+  await img.dispatch('error');                 // например, версию уже заменили в другой вкладке
+  assert.equal(tab.confirmButton().disabled, true);
+  assert.match(tab.$('#validatePreview').innerHTML, /Обновите список/);
+  await tab.submitValidate();
+  assert.equal(server.validations.length, 0);
+});

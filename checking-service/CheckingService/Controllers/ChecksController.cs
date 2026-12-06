@@ -38,8 +38,8 @@ public class ChecksController(AppDbContext db, CheckingWorkflow workflow) : Cont
     [HttpGet("{id:int}/photo")]
     public async Task<IActionResult> Photo(int id)
     {
-        var path = await workflow.PhotoPathForCheck(id);
-        return PhysicalFile(path, Path.GetExtension(path).ToLowerInvariant() == ".png" ? "image/png" : "image/jpeg");
+        var photo = await workflow.PhotoForCheck(id);
+        return File(photo.Content, photo.ContentType);
     }
 
     [HttpPost("{id:int}/assign")]

@@ -16,9 +16,13 @@ public class AppDbContextModelSnapshot : ModelSnapshot
         {
             b.Property<int>("Id").ValueGeneratedOnAdd().HasColumnType("integer").UseIdentityByDefaultColumn();
             b.Property<string>("TeamId").IsRequired().HasMaxLength(100).HasColumnType("character varying(100)");
+            b.Property<string>("GameName").HasMaxLength(200).HasColumnType("character varying(200)");
+            b.HasIndex(x => x.FormId).IsUnique().HasFilter("\"GameName\" IS NOT NULL");
             b.Property<int>("GameId").HasColumnType("integer");
             b.Property<int>("FormId").HasColumnType("integer");
             b.Property<int>("TaskId").HasColumnType("integer");
+            b.Property<int>("TaskPoints").HasColumnType("integer");
+            b.Property<bool>("TaskPointsCaptured").HasColumnType("boolean");
             b.Property<string>("Answer").IsRequired().HasColumnType("text");
             b.Property<string>("PhotoPath").HasColumnType("text");
             b.Property<int?>("PhotoFormId").HasColumnType("integer");

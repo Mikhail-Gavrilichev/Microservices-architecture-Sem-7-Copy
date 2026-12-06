@@ -17,6 +17,10 @@ public class JudgesController(AppDbContext db, CheckingWorkflow workflow) : Cont
     [HttpGet]
     public async Task<IActionResult> List() => Ok(await db.Judges.AsNoTracking().OrderBy(x => x.Id).ToListAsync());
 
+    [HttpPut("{id:int}/availability")]
+    public async Task<IActionResult> Availability(int id, SetJudgeAvailabilityRequest request)
+        => Ok(await workflow.SetJudgeAvailability(id, request.IsAvailable));
+
     [HttpGet("{id:int}/checks")]
     public async Task<IActionResult> Checks(int id)
     {
