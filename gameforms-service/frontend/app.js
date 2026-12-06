@@ -18,10 +18,16 @@ async function api(path, method = 'GET', body) {
   return data;
 }
 async function refresh() {
-  const [games, tasks, sets] = await Promise.all([api('/games'), api('/tasks'), api('/formsets')]);
+  // Все формы одним запросом (GET /api/forms) вместо отдельного GET /api/formsets/{id} на каждый
+  // комплект: раньше это был N+1 HTTP-запросов. Формы группируются по комплекту на клиенте.
+  const [games, tasks, sets, forms] = await Promise.all([api('/games'), api('/tasks'), api('/formsets'), api('/forms')]);
   state.games = games; state.tasks = tasks; state.sets = sets;
-  const detailEntries = await Promise.all(sets.map(async (set) => [set.id, await api(`/formsets/${set.id}`)]));
-  state.details = Object.fromEntries(detailEntries);
+  const bySet = new Map();
+  for (const f of forms) { if (!bySet.has(f.formSetId)) bySet.set(f.formSetId, []); bySet.get(f.formSetId).push(f); }
+  state.details = Object.fromEntries(sets.map((set) => [set.id, {
+    ...set,
+    forms: (bySet.get(set.id) || []).sort((a, b) => a.id - b.id),
+  }]));
   render();
 }
 function optionGames(games) { return '<option value="">Выберите игру</option>' + games.map(g => `<option value="${g.id}">${escapeHtml(g.name)}</option>`).join(''); }
@@ -79,7 +85,7 @@ function printView(id) {
     return `<section style="padding:24px 0;border-bottom:1px solid #bbb;break-inside:avoid"><h2>Форма #${f.id} · ${index + 1}. ${escapeHtml(task?.title || f.taskTitle)} <small style="font-weight:normal">(${task?.points ?? 1} балл.)</small></h2><p style="white-space:pre-wrap">${escapeHtml(task?.condition || '')}</p><div style="margin-top:42px">Ответ: _________________________________________________________</div></section>`;
   }).join('');
   const popup = window.open('', '_blank'); if (!popup) { toast('Разрешите всплывающие окна для печати.', true); return; }
-  popup.document.write(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Формы — ${escapeHtml(detail.teamId)}</title></head><body style="font-family:Arial,sans-serif;max-width:800px;margin:40px auto;padding:20px;color:#222"><h1>${escapeHtml(game?.name || 'Игра')}</h1><p>Команда: <b>${escapeHtml(detail.teamId)}</b> · Комплект #${id}</p><p>${escapeHtml(game?.formRules || '')}</p>${rows}</body></html>`);
+  popup.document.write(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Формы — комплект #${id}</title></head><body style="font-family:Arial,sans-serif;max-width:800px;margin:40px auto;padding:20px;color:#222"><h1>${escapeHtml(game?.name || 'Игра')}</h1><p>Комплект #${id}</p><p>${escapeHtml(game?.formRules || '')}</p>${rows}</body></html>`);
   popup.document.close();
   popup.focus(); popup.print();
 }

@@ -55,6 +55,20 @@ public class FormSetConcurrencyTests : IAsyncLifetime
         return JsonDocument.Parse(text).RootElement.Clone();
     }
 
+    private async Task<JsonElement> Get(string url)
+    {
+        var response = await http.GetAsync(url);
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, $"{url}: {(int)response.StatusCode} {text}");
+        return JsonDocument.Parse(text).RootElement.Clone();
+    }
+
+    private async Task<int> FormIdOf(int setId)
+    {
+        var forms = await Get($"/api/forms?formSetId={setId}");
+        return forms.EnumerateArray().First().GetProperty("id").GetInt32();
+    }
+
     private async Task<int> PublishedTask(int gameId, string title)
     {
         var task = await Post("/api/tasks", new { gameId, title, condition = "Условие " + title, correctAnswer = "42", points = 7 });
@@ -182,5 +196,185 @@ public class FormSetConcurrencyTests : IAsyncLifetime
             var print = await http.PostAsJsonAsync($"/api/formsets/{setId}/print", new { });
             Assert.Equal(HttpStatusCode.OK, print.StatusCode);
         }
+    }
+
+    // Внешняя транзакция удерживает строку комплекта: оба запроса гарантированно доходят
+    // до блокировки, и порядок их выполнения определяет PostgreSQL, а не случай.
+    // Возвращает соединение и транзакцию; commit транзакции освобождает строку.
+    private async Task<(NpgsqlConnection Connection, NpgsqlTransaction Tx)> HoldSetLock(int setId)
+    {
+        var blocker = new NpgsqlConnection(connection);
+        await blocker.OpenAsync();
+        var tx = await blocker.BeginTransactionAsync();
+        await using var lockCmd = new NpgsqlCommand("SELECT 1 FROM \"FormSets\" WHERE \"Id\" = @id FOR UPDATE", blocker, tx);
+        lockCmd.Parameters.AddWithValue("id", setId);
+        await lockCmd.ExecuteScalarAsync();
+        return (blocker, tx);
+    }
+
+    [Fact]
+    public async Task ParallelPrintSet_OnlyOneSucceeds_AndSetStaysPrinted()
+    {
+        var (_, _, sets) = await Arrange(1);
+        var setId = sets[0];
+        await Post($"/api/formsets/{setId}/prepare");
+
+        var (blocker, tx) = await HoldSetLock(setId);
+        var first = http.PostAsJsonAsync($"/api/formsets/{setId}/print", new { });
+        await WaitForLockWaiters(1);
+        var second = http.PostAsJsonAsync($"/api/formsets/{setId}/print", new { });
+        await WaitForLockWaiters(2);
+        await tx.CommitAsync();
+        await blocker.DisposeAsync();
+
+        var statuses = new[] { (await first).StatusCode, (await second).StatusCode };
+        Assert.Equal(1, statuses.Count(s => s == HttpStatusCode.OK));
+        Assert.Equal(1, statuses.Count(s => s == HttpStatusCode.Conflict));
+        var state = await ReadSet(setId);
+        Assert.Equal("Printed", state.SetStatus);
+        Assert.All(state.Forms, f => Assert.Equal("Printed", f.Status));
+    }
+
+    [Fact]
+    public async Task ParallelPrepareForm_OnlyOneSucceeds_FormStaysPrepared()
+    {
+        var (_, _, sets) = await Arrange(1);
+        var setId = sets[0];
+        var formId = await FormIdOf(setId);
+
+        var (blocker, tx) = await HoldSetLock(setId);
+        var first = http.PostAsJsonAsync($"/api/forms/{formId}/prepare", new { });
+        await WaitForLockWaiters(1);
+        var second = http.PostAsJsonAsync($"/api/forms/{formId}/prepare", new { });
+        await WaitForLockWaiters(2);
+        await tx.CommitAsync();
+        await blocker.DisposeAsync();
+
+        var statuses = new[] { (await first).StatusCode, (await second).StatusCode };
+        Assert.Equal(1, statuses.Count(s => s == HttpStatusCode.OK));
+        Assert.Equal(1, statuses.Count(s => s == HttpStatusCode.Conflict));
+        var state = await ReadSet(setId);
+        Assert.Equal("Created", state.SetStatus);
+        Assert.All(state.Forms, f => Assert.Equal("Prepared", f.Status));
+    }
+
+    [Fact]
+    public async Task ConcurrentPrintSetAndIssueSet_NeverRollsBackIssuedSet()
+    {
+        var (_, _, sets) = await Arrange(2);
+
+        // 1) Набор в Prepared: конкурентные PrintSet и IssueSet согласованы по конечному статусу.
+        var fromPrepared = sets[0];
+        await Post($"/api/formsets/{fromPrepared}/prepare");
+        var (b1, tx1) = await HoldSetLock(fromPrepared);
+        var print1 = http.PostAsJsonAsync($"/api/formsets/{fromPrepared}/print", new { });
+        await WaitForLockWaiters(1);
+        var issue1 = http.PostAsJsonAsync($"/api/formsets/{fromPrepared}/issue", new { });
+        await WaitForLockWaiters(2);
+        await tx1.CommitAsync();
+        await b1.DisposeAsync();
+
+        Assert.Equal(HttpStatusCode.OK, (await print1).StatusCode);
+        var issue1Status = (await issue1).StatusCode;
+        var state1 = await ReadSet(fromPrepared);
+        if (issue1Status == HttpStatusCode.OK) Assert.Equal("Issued", state1.SetStatus);
+        else
+        {
+            Assert.Equal(HttpStatusCode.Conflict, issue1Status);
+            Assert.Equal("Printed", state1.SetStatus);
+        }
+        Assert.All(state1.Forms, f => Assert.Equal("Printed", f.Status));
+
+        // 2) Набор уже Printed: конкурентные IssueSet и PrintSet никогда не откатывают Issued обратно в Printed.
+        var fromPrinted = sets[1];
+        var formId = await FormIdOf(fromPrinted);
+        await Post($"/api/formsets/{fromPrinted}/prepare");
+        await Post($"/api/formsets/{fromPrinted}/print");
+
+        var (b2, tx2) = await HoldSetLock(fromPrinted);
+        var issue2 = http.PostAsJsonAsync($"/api/formsets/{fromPrinted}/issue", new { });
+        await WaitForLockWaiters(1);
+        var print2 = http.PostAsJsonAsync($"/api/formsets/{fromPrinted}/print", new { });
+        await WaitForLockWaiters(2);
+        await tx2.CommitAsync();
+        await b2.DisposeAsync();
+
+        Assert.Equal(HttpStatusCode.OK, (await issue2).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await print2).StatusCode);
+        var state2 = await ReadSet(fromPrinted);
+        Assert.Equal("Issued", state2.SetStatus);
+        Assert.All(state2.Forms, f => Assert.Equal("Printed", f.Status));
+        var catalog = await Get("/api/forms/issued");
+        Assert.Contains(catalog.EnumerateArray(), f => f.GetProperty("formId").GetInt32() == formId);
+    }
+
+    [Fact]
+    public async Task ConcurrentPrepareFormAndPrintForm_PrintCannotJumpAhead()
+    {
+        var (_, _, sets) = await Arrange(2);
+
+        // 1) Новая форма в новом наборе: PrintForm не обгоняет PrepareForm.
+        var setId = sets[0];
+        var formId = await FormIdOf(setId);
+
+        var (blocker, tx) = await HoldSetLock(setId);
+        var prepare = http.PostAsJsonAsync($"/api/forms/{formId}/prepare", new { });
+        await WaitForLockWaiters(1);
+        var print = http.PostAsJsonAsync($"/api/forms/{formId}/print", new { });
+        await WaitForLockWaiters(2);
+        await tx.CommitAsync();
+        await blocker.DisposeAsync();
+
+        Assert.Equal(HttpStatusCode.OK, (await prepare).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await print).StatusCode);
+        var state = await ReadSet(setId);
+        Assert.Equal("Created", state.SetStatus);
+        Assert.All(state.Forms, f => Assert.Equal("Prepared", f.Status));
+
+        // 2) Подготовленная форма в подготовленном наборе: конкурентные PrintForm и PrepareForm
+        // никогда не возвращают напечатанную форму обратно в Prepared.
+        var preparedSet = sets[1];
+        var preparedForm = await FormIdOf(preparedSet);
+        await Post($"/api/formsets/{preparedSet}/prepare");
+
+        var (b2, tx2) = await HoldSetLock(preparedSet);
+        var print2 = http.PostAsJsonAsync($"/api/forms/{preparedForm}/print", new { });
+        await WaitForLockWaiters(1);
+        var prepare2 = http.PostAsJsonAsync($"/api/forms/{preparedForm}/prepare", new { });
+        await WaitForLockWaiters(2);
+        await tx2.CommitAsync();
+        await b2.DisposeAsync();
+
+        Assert.Equal(HttpStatusCode.OK, (await print2).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await prepare2).StatusCode);
+        var state2 = await ReadSet(preparedSet);
+        Assert.Equal("Prepared", state2.SetStatus);
+        Assert.All(state2.Forms, f => Assert.Equal("Printed", f.Status));
+    }
+
+    [Fact]
+    public async Task SequencePreparePrintIssue_IssuesOnce_AndStaysIssued()
+    {
+        var (_, _, sets) = await Arrange(1);
+        var setId = sets[0];
+        var formId = await FormIdOf(setId);
+
+        await Post($"/api/formsets/{setId}/prepare");
+        Assert.Equal("Prepared", (await ReadSet(setId)).SetStatus);
+        await Post($"/api/formsets/{setId}/print");
+        Assert.Equal("Printed", (await ReadSet(setId)).SetStatus);
+        await Post($"/api/formsets/{setId}/issue");
+        var issued = await ReadSet(setId);
+        Assert.Equal("Issued", issued.SetStatus);
+        Assert.All(issued.Forms, f => Assert.Equal("Printed", f.Status));
+
+        // Выданный комплект доступен в справочнике выданных форм.
+        var catalog = await Get("/api/forms/issued");
+        Assert.Contains(catalog.EnumerateArray(), f => f.GetProperty("formId").GetInt32() == formId);
+
+        // Повторная выдача запрещена, комплект остаётся Issued.
+        var repeat = await http.PostAsJsonAsync($"/api/formsets/{setId}/issue", new { });
+        Assert.Equal(HttpStatusCode.Conflict, repeat.StatusCode);
+        Assert.Equal("Issued", (await ReadSet(setId)).SetStatus);
     }
 }

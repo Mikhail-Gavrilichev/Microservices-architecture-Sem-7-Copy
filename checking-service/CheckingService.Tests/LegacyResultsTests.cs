@@ -99,4 +99,61 @@ public class LegacyResultsTests
         Assert.Equal(0, (await repeat.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("repaired").GetInt32());
         Assert.Equal(after, await Snapshot(app));
     }
+
+    // Регрессия P2: старое незавершённое принятое решение (Accepted, без снимка стоимости и без результата)
+    // восстанавливается через legacy-points и завершается без «Листка» по исторической стоимости.
+    [Fact]
+    public async Task UncompletedAcceptedSubmission_RepairThenComplete_UsesHistoricalPoints()
+    {
+        await using var app = await TestApp.CreateDatabase();
+        var submission = await app.AddSubmission(SubmissionStatus.AcceptedForChecking, formId: 401, LegacyTask,
+            points: 1, pointsCaptured: false);
+        var judge = await app.AddJudge();
+        int checkId;
+        await using (var db = app.Db())
+        {
+            var check = new CheckRequest
+            {
+                SubmissionId = submission.Id, JudgeId = judge.Id,
+                Status = CheckStatus.Accepted, AssignedAt = DateTime.UtcNow
+            };
+            db.CheckRequests.Add(check);
+            await db.SaveChangesAsync();
+            checkId = check.Id;
+        }
+        var http = app.Start(); // «Листок» остановлен
+
+        // До восстановления завершение отклоняется 409 (не 502 от «Листка» и не случайной ценой).
+        var beforeRepair = await http.PostAsJsonAsync($"/api/checks/{checkId}/complete",
+            new { judgeId = judge.Id, isCorrect = true, comment = "" });
+        Assert.Equal(HttpStatusCode.Conflict, beforeRepair.StatusCode);
+
+        var repair = await http.PostAsJsonAsync("/api/results/legacy-points", new { taskId = LegacyTask, points = 9 });
+        Assert.Equal(HttpStatusCode.OK, repair.StatusCode);
+        Assert.Equal(1, (await repair.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("repaired").GetInt32());
+        await using (var db = app.Db())
+        {
+            var s = await db.Submissions.SingleAsync(x => x.Id == submission.Id);
+            Assert.True(s.TaskPointsCaptured);
+            Assert.Equal(9, s.TaskPoints);
+        }
+
+        // Завершение без «Листка» использует сохранённую историческую стоимость (9), а не текущую.
+        var complete = await http.PostAsJsonAsync($"/api/checks/{checkId}/complete",
+            new { judgeId = judge.Id, isCorrect = true, comment = "" });
+        Assert.Equal(HttpStatusCode.OK, complete.StatusCode);
+        await using (var db = app.Db())
+        {
+            var result = await db.CheckResults.SingleAsync(r => r.CheckRequestId == checkId);
+            Assert.Equal(9, result.PointsAwarded);
+            Assert.Equal(SubmissionStatus.Completed, (await db.Submissions.SingleAsync(x => x.Id == submission.Id)).Status);
+        }
+
+        // Повторное восстановление ничего не меняет.
+        var before = await Snapshot(app);
+        var repeat = await http.PostAsJsonAsync("/api/results/legacy-points", new { taskId = LegacyTask, points = 3 });
+        Assert.Equal(HttpStatusCode.OK, repeat.StatusCode);
+        Assert.Equal(0, (await repeat.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("repaired").GetInt32());
+        Assert.Equal(before, await Snapshot(app));
+    }
 }

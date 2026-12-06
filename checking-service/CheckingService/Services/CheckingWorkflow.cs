@@ -2,6 +2,7 @@ using System.Data;
 using CheckingService.Data;
 using CheckingService.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace CheckingService.Services;
 
@@ -12,11 +13,24 @@ public class BusinessException(int code, string message) : Exception(message)
 
 // Бизнес-логика проверки работ. Файлы, HTTP к сервису форм и очередь жюри вынесены
 // в IPhotoStorage, IGameFormsClient и ICheckDispatcher.
-public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsClient forms, ICheckDispatcher dispatcher)
+public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsClient forms, ICheckDispatcher dispatcher,
+    ILogger<CheckingWorkflow> logger)
 {
     private static BusinessException Bad(string message) => new(400, message);
     private static BusinessException Missing(string name) => new(404, $"{name} не найден(а).");
     private static BusinessException Conflict(string message) => new(409, message);
+
+    // Диспетчер вызывается уже после commit основной операции. Если он исчерпал повторы,
+    // возвращать ошибку клиенту нельзя: операция зафиксирована. Ошибка логируется, а очередь
+    // возобновляет QueueRecoveryService.
+    private async Task DispatchQuietly()
+    {
+        try { await dispatcher.Dispatch(); }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Диспетчер не выполнил назначение после фиксации операции; очередь возобновит QueueRecoveryService.");
+        }
+    }
 
     public static object SubmissionView(Submission s) => new
     {
@@ -44,7 +58,8 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
     }
 
     /// <summary>
-    /// Восстановление баллов результатов, сохранённых до появления снимка стоимости (TaskPointsCaptured = false).
+    /// Восстановление баллов записей, сохранённых до появления снимка стоимости (TaskPointsCaptured = false):
+    /// завершённых результатов и ещё незавершённых принятых решений (AcceptedForChecking без CheckResults).
     /// Источник исторической стоимости — значение, явно переданное организатором; «Листок» не вызывается.
     /// Обрабатываются только ещё не восстановленные записи, поэтому повторный вызов ничего не меняет.
     /// </summary>
@@ -56,8 +71,8 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
         var submissions = await db.Submissions.FromSqlInterpolated($"""
             SELECT s.* FROM "Submissions" s
             WHERE s."TaskId" = {taskId} AND NOT s."TaskPointsCaptured"
-              AND EXISTS (SELECT 1 FROM "CheckRequests" c JOIN "CheckResults" r ON r."CheckRequestId" = c."Id"
-                          WHERE c."SubmissionId" = s."Id")
+              AND (s."Status" = 'AcceptedForChecking'
+                   OR EXISTS (SELECT 1 FROM "CheckRequests" c WHERE c."SubmissionId" = s."Id"))
             FOR UPDATE OF s
             """).ToListAsync();
         var ids = submissions.Select(s => s.Id).ToList();
@@ -212,7 +227,7 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
             await db.SaveChangesAsync();
             await tx.CommitAsync();
         }
-        await dispatcher.Dispatch();
+        await DispatchQuietly();
         return submission;
     }
 
@@ -249,7 +264,7 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
             await db.SaveChangesAsync();
             await tx.CommitAsync();
         }
-        await dispatcher.Dispatch();
+        await DispatchQuietly();
         return check;
     }
 
@@ -265,7 +280,7 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
             await db.SaveChangesAsync();
             await tx.CommitAsync();
         }
-        await dispatcher.Dispatch();
+        await DispatchQuietly();
         return judge;
     }
 
@@ -304,7 +319,7 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
             await db.SaveChangesAsync();
             await tx.CommitAsync();
         }
-        await dispatcher.Dispatch();
+        await DispatchQuietly();
         return judge;
     }
 
@@ -355,7 +370,7 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
             await db.SaveChangesAsync();
             await tx.CommitAsync();
         }
-        await dispatcher.Dispatch();
+        await DispatchQuietly();
         return check;
     }
 
@@ -376,7 +391,7 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
             }
             await tx.CommitAsync();
         }
-        if (shouldDispatch) await dispatcher.Dispatch();
+        if (shouldDispatch) await DispatchQuietly();
         return check;
     }
 
@@ -391,12 +406,11 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
             if (check.Status != CheckStatus.Accepted) throw Conflict("Завершить можно только принятую работу; повторная правка результата запрещена.");
             if (await db.CheckResults.AnyAsync(r => r.CheckRequestId == id)) throw Conflict("Результат уже записан.");
             var submission = await db.Submissions.FindAsync(check.SubmissionId) ?? throw Missing("Решение");
-            // Решения, созданные до сохранения цены, получают её из сервиса форм один раз.
+            // Историческая стоимость берётся только из сохранённого снимка (при создании решения или
+            // через RepairLegacyPoints). Текущую цену из «Листка» не подставляем: она может отличаться
+            // от исторической, а завершение не должно зависеть от доступности «Листка».
             if (!submission.TaskPointsCaptured)
-            {
-                submission.TaskPoints = await TaskPointsForTask(submission.TaskId);
-                submission.TaskPointsCaptured = true;
-            }
+                throw Conflict("Стоимость задачи ещё не восстановлена. Выполните POST /api/results/legacy-points с исторической стоимостью задачи.");
             if (submission.TaskPoints is < 1 or > 10000) throw Conflict("В снимке задачи указана некорректная стоимость.");
             result = new CheckResult
             {
@@ -411,7 +425,7 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
             await db.SaveChangesAsync();
             await tx.CommitAsync();
         }
-        await dispatcher.Dispatch();
+        await DispatchQuietly();
         return result;
     }
 

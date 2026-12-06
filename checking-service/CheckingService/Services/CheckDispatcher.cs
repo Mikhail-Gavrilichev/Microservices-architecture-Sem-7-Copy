@@ -15,13 +15,13 @@ public class CheckDispatcher(AppDbContext db) : ICheckDispatcher
 {
     public async Task Dispatch()
     {
-        // Конкурирующие диспетчеры пересчитывают очередь после кратких уникальных/serialization conflicts.
+        // Конкурирующие диспетчеры пересчитывают очередь после кратких уникальных/serialization conflicts
+        // или если выбранную с LIMIT заявку успела забрать параллельная транзакция при наличии свободного судьи.
         for (var attempt = 0; ; attempt++)
         {
             try
             {
-                await DispatchOnce();
-                return;
+                if (!await DispatchOnce() || attempt >= 4) return;
             }
             catch (Exception ex) when (attempt < 4 && IsRetryableDatabaseConflict(ex))
             {
@@ -30,7 +30,7 @@ public class CheckDispatcher(AppDbContext db) : ICheckDispatcher
         }
     }
 
-    private async Task DispatchOnce()
+    private async Task<bool> DispatchOnce()
     {
         await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
         var judges = await db.Judges.AsNoTracking().Where(j => j.IsAvailable).OrderBy(j => j.Id)
@@ -38,11 +38,32 @@ public class CheckDispatcher(AppDbContext db) : ICheckDispatcher
         var busy = (await db.CheckRequests.AsNoTracking().Where(c => c.JudgeId != null &&
             (c.Status == CheckStatus.Assigned || c.Status == CheckStatus.Accepted || c.Status == CheckStatus.Escalated))
             .Select(c => c.JudgeId!.Value).ToListAsync()).ToHashSet();
-        var waiting = await db.CheckRequests.AsNoTracking().Where(c => c.Status == CheckStatus.Queued ||
-            (c.Status == CheckStatus.Escalated && c.JudgeId == null))
-            .OrderBy(c => c.Status == CheckStatus.Escalated ? 0 : 1).ThenBy(c => c.CreatedAt).ThenBy(c => c.Id)
-            .Select(c => new { c.Id, c.Status }).ToListAsync();
+        // Каждой работе нужен один судья подходящей роли: при отсутствии свободных судей очередь
+        // не читается вовсе, иначе выборка ограничивается LIMIT по числу свободных судей каждой роли.
+        var freeSeniors = judges.Count(j => j.Role == JudgeRole.SeniorJudge && !busy.Contains(j.Id));
+        var freeRegulars = judges.Count(j => j.Role == JudgeRole.Judge && !busy.Contains(j.Id));
+        if (freeSeniors == 0 && freeRegulars == 0)
+        {
+            await tx.CommitAsync();
+            return false;
+        }
 
+        var escalated = db.CheckRequests.AsNoTracking()
+            .Where(c => c.Status == CheckStatus.Escalated && c.JudgeId == null)
+            .OrderBy(c => c.CreatedAt).ThenBy(c => c.Id)
+            .Select(c => new { c.Id, c.Status, c.CreatedAt })
+            .Take(freeSeniors);
+        var queued = db.CheckRequests.AsNoTracking()
+            .Where(c => c.Status == CheckStatus.Queued)
+            .OrderBy(c => c.CreatedAt).ThenBy(c => c.Id)
+            .Select(c => new { c.Id, c.Status, c.CreatedAt })
+            .Take(freeRegulars);
+        var waitingQuery = freeSeniors == 0 ? queued : freeRegulars == 0 ? escalated
+            : escalated.Concat(queued)
+                .OrderBy(c => c.Status == CheckStatus.Escalated ? 0 : 1).ThenBy(c => c.CreatedAt).ThenBy(c => c.Id);
+        var waiting = await waitingQuery.ToListAsync();
+
+        var racedOnWork = false;
         foreach (var work in waiting)
         {
             var role = work.Status == CheckStatus.Escalated ? JudgeRole.SeniorJudge : JudgeRole.Judge;
@@ -75,9 +96,14 @@ public class CheckDispatcher(AppDbContext db) : ICheckDispatcher
                     busy.Add(judge.Id);
                     break;
                 }
+                // Заявку забрала параллельная транзакция, а судья остался свободен — переходим к следующей заявке.
+                racedOnWork = true;
+                break;
             }
         }
         await tx.CommitAsync();
+        return racedOnWork && judges.Any(j => !busy.Contains(j.Id) &&
+            ((j.Role == JudgeRole.SeniorJudge && freeSeniors > 0) || (j.Role == JudgeRole.Judge && freeRegulars > 0)));
     }
 
     private static bool IsRetryableDatabaseConflict(Exception exception)
