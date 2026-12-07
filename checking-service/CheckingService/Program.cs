@@ -8,8 +8,13 @@ var builder = WebApplication.CreateBuilder(args);
 var connection = builder.Configuration.GetConnectionString("Default")
     ?? throw new InvalidOperationException("Укажите ConnectionStrings__Default.");
 builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connection));
-builder.Services.AddHttpClient<IGameFormsClient, GameFormsClient>(client => client.BaseAddress =
-    new Uri(builder.Configuration["GameFormsUrl"] ?? "http://localhost:8080"));
+builder.Services.AddHttpClient<IGameFormsClient, GameFormsClient>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["GameFormsUrl"] ?? "http://localhost:8080");
+    var organizerApiKey = builder.Configuration["OrganizerApiKey"];
+    if (!string.IsNullOrEmpty(organizerApiKey))
+        client.DefaultRequestHeaders.TryAddWithoutValidation("X-Organizer-Key", organizerApiKey);
+});
 builder.Services.AddScoped<IPhotoStorage, PhotoStorage>();
 builder.Services.AddScoped<ICheckDispatcher, CheckDispatcher>();
 builder.Services.AddHostedService<QueueRecoveryService>(); // возобновление очереди после сбоя/перезапуска

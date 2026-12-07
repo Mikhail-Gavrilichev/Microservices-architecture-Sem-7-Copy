@@ -79,6 +79,7 @@ public class SubmissionContractTests
             startInfo.ArgumentList.Add("--no-launch-profile");
         }
         startInfo.Environment["ConnectionStrings__Default"] = connectionString;
+        startInfo.Environment["OrganizerApiKey"] = ""; // local contract test uses the demo configuration
         startInfo.Environment["ASPNETCORE_URLS"] = baseUrl;
         startInfo.Environment["ASPNETCORE_ENVIRONMENT"] = "Production";
 

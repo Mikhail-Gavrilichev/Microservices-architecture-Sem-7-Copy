@@ -70,6 +70,40 @@ public class LegacyResultsTests
     }
 
     [Fact]
+    public async Task LegacyPointsRepair_RequiresOrganizerKeyWhenConfigured()
+    {
+        await using var app = await TestApp.CreateDatabase();
+        var legacy = await AddResult(app, isCorrect: true, points: 1, pointsCaptured: false, formId: 250);
+        const string organizerKey = "test-organizer-key";
+        var http = app.Start(organizerApiKey: organizerKey);
+        var before = await Snapshot(app);
+
+        var participantCall = await http.PostAsJsonAsync("/api/results/legacy-points", new { taskId = LegacyTask, points = 9 });
+        Assert.Equal(HttpStatusCode.Unauthorized, participantCall.StatusCode);
+        Assert.Equal(before, await Snapshot(app));
+
+        using var wrongKeyRequest = new HttpRequestMessage(HttpMethod.Post, "/api/results/legacy-points")
+        {
+            Content = JsonContent.Create(new { taskId = LegacyTask, points = 9 })
+        };
+        wrongKeyRequest.Headers.Add("X-Organizer-Key", "wrong-key");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await http.SendAsync(wrongKeyRequest)).StatusCode);
+        Assert.Equal(before, await Snapshot(app));
+
+        using var organizerRequest = new HttpRequestMessage(HttpMethod.Post, "/api/results/legacy-points")
+        {
+            Content = JsonContent.Create(new { taskId = LegacyTask, points = 9 })
+        };
+        organizerRequest.Headers.Add("X-Organizer-Key", organizerKey);
+        var authorized = await http.SendAsync(organizerRequest);
+        Assert.Equal(HttpStatusCode.OK, authorized.StatusCode);
+        var response = await authorized.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, response.GetProperty("repaired").GetInt32());
+        var points = await PointsById(app);
+        Assert.Equal(9, points[legacy.Id]);
+    }
+
+    [Fact]
     public async Task LegacyPointsRepair_IsExplicitAndRepeatable()
     {
         await using var app = await TestApp.CreateDatabase();

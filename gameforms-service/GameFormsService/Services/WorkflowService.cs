@@ -21,7 +21,7 @@ public class WorkflowService(AppDbContext db)
         db.Tasks.FromSqlInterpolated($"SELECT * FROM \"Tasks\" WHERE \"Id\" = {id} FOR UPDATE").SingleOrDefaultAsync();
 
     // Общая блокировка строки комплекта: проверка статуса и смена состава/статуса комплекта
-    // (CreateForm, PrepareSet, PrepareForm, PrintForm, PrintSet, IssueSet) выполняются последовательно.
+    // (CreateForm, DeleteForm, PrepareSet, PrepareForm, PrintForm, PrintSet, IssueSet) выполняются последовательно.
     private Task<FormSet?> LockFormSet(int id) =>
         db.FormSets.FromSqlInterpolated($"SELECT * FROM \"FormSets\" WHERE \"Id\" = {id} FOR UPDATE").SingleOrDefaultAsync();
 
@@ -153,6 +153,22 @@ public class WorkflowService(AppDbContext db)
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
         return form;
+    }
+
+    public async Task DeleteForm(int id)
+    {
+        // Сначала узнаём набор формы, затем блокируем его строку: удаление сериализуется
+        // с добавлением формы и подготовкой комплекта по той же блокировке LockFormSet.
+        var formSetId = await db.Forms.AsNoTracking().Where(x => x.Id == id).Select(x => (int?)x.FormSetId).FirstOrDefaultAsync()
+            ?? throw Missing("Форма");
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        var set = await LockFormSet(formSetId) ?? throw Missing("Набор форм");
+        if (set.Status != FormSetStatus.Created)
+            throw Conflict("Удалять формы можно только из нового комплекта.");
+        var form = await db.Forms.FindAsync(id) ?? throw Missing("Форма");
+        db.Forms.Remove(form);
+        await db.SaveChangesAsync();
+        await transaction.CommitAsync();
     }
 
     public async Task<Form> PrepareForm(int id)

@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Xunit;
 
@@ -31,6 +33,7 @@ public class FormSetConcurrencyTests : IAsyncLifetime
         }
         connection = new NpgsqlConnectionStringBuilder(Server) { Database = database, Pooling = false }.ConnectionString;
         Environment.SetEnvironmentVariable("ConnectionStrings__Default", connection);
+        Environment.SetEnvironmentVariable("OrganizerApiKey", null);
         app = new WebApplicationFactory<Program>();
         http = app.CreateClient();
     }
@@ -90,6 +93,141 @@ public class FormSetConcurrencyTests : IAsyncLifetime
         var setIds = sets.EnumerateArray().Select(x => x.GetProperty("id").GetInt32()).ToArray();
         foreach (var set in setIds) await Post("/api/forms", new { formSetId = set, taskId = first }, HttpStatusCode.Created);
         return (first, second, setIds);
+    }
+
+    [Fact]
+    public async Task DeleteForm_IsAllowedInCreatedSet_AndRejectedAfterPreparation()
+    {
+        var (firstTask, secondTask, sets) = await Arrange(1);
+        var setId = sets[0];
+        var originalFormId = await FormIdOf(setId);
+
+        var delete = await http.DeleteAsync($"/api/forms/{originalFormId}");
+        Assert.Equal(HttpStatusCode.NoContent, delete.StatusCode);
+        var afterDelete = await ReadSet(setId);
+        Assert.Equal("Created", afterDelete.SetStatus);
+        Assert.Empty(afterDelete.Forms);
+
+        var replacement = await http.PostAsJsonAsync("/api/forms", new { formSetId = setId, taskId = secondTask });
+        Assert.Equal(HttpStatusCode.Created, replacement.StatusCode);
+        var replacementBody = JsonDocument.Parse(await replacement.Content.ReadAsStringAsync()).RootElement;
+        var replacementFormId = replacementBody.GetProperty("id").GetInt32();
+        var createdState = await ReadSet(setId);
+        Assert.Equal("Created", createdState.SetStatus);
+        Assert.Equal(new[] { (secondTask, "Created") }, createdState.Forms);
+
+        await Post($"/api/formsets/{setId}/prepare");
+        var rejected = await http.DeleteAsync($"/api/forms/{replacementFormId}");
+        Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+        var preparedState = await ReadSet(setId);
+        Assert.Equal("Prepared", preparedState.SetStatus);
+        Assert.Equal(new[] { (secondTask, "Prepared") }, preparedState.Forms);
+        Assert.NotEqual(firstTask, preparedState.Forms.Single().TaskId);
+    }
+
+    [Fact]
+    public async Task DeleteFormAndPrepareSet_AreSerializedBySetLock()
+    {
+        var (_, _, sets) = await Arrange(1);
+        var setId = sets[0];
+        var formId = await FormIdOf(setId);
+
+        var (blocker, tx) = await HoldSetLock(setId);
+        var delete = http.DeleteAsync($"/api/forms/{formId}");
+        await WaitForLockWaiters(1);
+        var prepare = http.PostAsJsonAsync($"/api/formsets/{setId}/prepare", new { });
+        await WaitForLockWaiters(2);
+        await tx.CommitAsync();
+        await blocker.DisposeAsync();
+
+        var deleteStatus = (await delete).StatusCode;
+        var prepareStatus = (await prepare).StatusCode;
+        var state = await ReadSet(setId);
+        if (deleteStatus == HttpStatusCode.NoContent)
+        {
+            Assert.Equal(HttpStatusCode.Conflict, prepareStatus); // пустой комплект нельзя подготовить
+            Assert.Equal("Created", state.SetStatus);
+            Assert.Empty(state.Forms);
+        }
+        else
+        {
+            Assert.Equal(HttpStatusCode.Conflict, deleteStatus);
+            Assert.Equal(HttpStatusCode.OK, prepareStatus);
+            Assert.Equal("Prepared", state.SetStatus);
+            Assert.Single(state.Forms);
+            Assert.Equal("Prepared", state.Forms.Single().Status);
+        }
+    }
+
+    [Fact]
+    public async Task FormSetList_IsPagedByGame_AndFormsCanBeLimitedToVisibleSetIds()
+    {
+        var (_, _, sets) = await Arrange(3);
+        var set = await Get($"/api/formsets/{sets[0]}");
+        var gameId = set.GetProperty("gameId").GetInt32();
+
+        var firstPage = await Get($"/api/formsets?gameId={gameId}&page=1&pageSize=2");
+        Assert.Equal(3, firstPage.GetProperty("totalCount").GetInt32());
+        var firstIds = firstPage.GetProperty("items").EnumerateArray()
+            .Select(item => item.GetProperty("id").GetInt32()).ToArray();
+        Assert.Equal(2, firstIds.Length);
+
+        var secondPage = await Get($"/api/formsets?gameId={gameId}&page=2&pageSize=2");
+        Assert.Equal(3, secondPage.GetProperty("totalCount").GetInt32());
+        var secondIds = secondPage.GetProperty("items").EnumerateArray()
+            .Select(item => item.GetProperty("id").GetInt32()).ToArray();
+        Assert.Single(secondIds);
+        Assert.Empty(firstIds.Intersect(secondIds));
+
+        var query = string.Join("&", firstIds.Select(id => $"formSetIds={id}"));
+        var visibleForms = await Get($"/api/forms?{query}");
+        var returnedSetIds = visibleForms.EnumerateArray()
+            .Select(item => item.GetProperty("formSetId").GetInt32()).Distinct().ToArray();
+        Assert.Equal(2, visibleForms.GetArrayLength());
+        Assert.All(returnedSetIds, id => Assert.Contains(id, firstIds));
+    }
+
+    [Fact]
+    public async Task TaskApiRequiresOrganizerKeyWhenConfigured()
+    {
+        const string organizerKey = "test-organizer-key";
+        var game = await Post("/api/games", new { name = "Закрытая игра", description = "" });
+        var gameId = game.GetProperty("id").GetInt32();
+        var task = await Post("/api/tasks", new
+        {
+            gameId, title = "Закрытая задача", condition = "Условие", correctAnswer = "Эталон", points = 1
+        });
+        var taskId = task.GetProperty("id").GetInt32();
+
+        await using var securedApp = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["OrganizerApiKey"] = organizerKey })));
+        using var securedHttp = securedApp.CreateClient();
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await securedHttp.GetAsync("/api/tasks")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await securedHttp.GetAsync($"/api/tasks/{taskId}")).StatusCode);
+        var unauthorizedCreate = await securedHttp.PostAsJsonAsync("/api/tasks", new
+        {
+            gameId, title = "Без прав", condition = "", correctAnswer = "", points = 1
+        });
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorizedCreate.StatusCode);
+
+        using var getTask = new HttpRequestMessage(HttpMethod.Get, $"/api/tasks/{taskId}");
+        getTask.Headers.Add("X-Organizer-Key", organizerKey);
+        var authorizedTask = await securedHttp.SendAsync(getTask);
+        Assert.Equal(HttpStatusCode.OK, authorizedTask.StatusCode);
+        var taskBody = await authorizedTask.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Эталон", taskBody.GetProperty("correctAnswer").GetString());
+
+        using var createTask = new HttpRequestMessage(HttpMethod.Post, "/api/tasks")
+        {
+            Content = JsonContent.Create(new
+            {
+                gameId, title = "Задача организатора", condition = "Условие", correctAnswer = "Ответ", points = 1
+            })
+        };
+        createTask.Headers.Add("X-Organizer-Key", organizerKey);
+        Assert.Equal(HttpStatusCode.Created, (await securedHttp.SendAsync(createTask)).StatusCode);
     }
 
     private async Task<(string SetStatus, List<(int TaskId, string Status)> Forms)> ReadSet(int setId)

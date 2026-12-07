@@ -397,6 +397,7 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
 
     public async Task<CheckResult> Complete(int id, CompleteRequest input)
     {
+        var isCorrect = input.IsCorrect ?? throw Bad("Поле IsCorrect обязательно.");
         CheckResult result;
         // Сначала атомарно фиксируем решение. Очередь назначается уже после commit,
         // поэтому независимые завершения не сериализуются на чтении всей очереди.
@@ -415,8 +416,8 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
             result = new CheckResult
             {
                 CheckRequestId = id,
-                IsCorrect = input.IsCorrect,
-                PointsAwarded = input.IsCorrect ? submission.TaskPoints : 0,
+                IsCorrect = isCorrect,
+                PointsAwarded = isCorrect ? submission.TaskPoints : 0,
                 Comment = input.Comment?.Trim() ?? ""
             };
             db.CheckResults.Add(result);

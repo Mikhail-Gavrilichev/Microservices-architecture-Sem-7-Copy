@@ -45,13 +45,23 @@ public sealed class TestApp : IAsyncDisposable
     public AppDbContext Db() => new(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(ConnectionString).Options);
 
     /// <summary>Запускает процесс API (миграции, фоновые службы) поверх уже существующей базы.</summary>
-    public HttpClient Start(int recoveryIntervalSeconds = 3600, string? gameFormsUrl = null)
+    public HttpClient Start(int recoveryIntervalSeconds = 3600, string? gameFormsUrl = null, string? organizerApiKey = null)
     {
         Environment.SetEnvironmentVariable("ConnectionStrings__Default", ConnectionString);
         Environment.SetEnvironmentVariable("GameFormsUrl", gameFormsUrl ?? StoppedGameForms);
         Environment.SetEnvironmentVariable("QueueRecoveryIntervalSeconds", recoveryIntervalSeconds.ToString());
-        factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.UseContentRoot(contentRoot));
-        return factory.CreateClient();
+        var previousOrganizerApiKey = Environment.GetEnvironmentVariable("OrganizerApiKey");
+        Environment.SetEnvironmentVariable("OrganizerApiKey", organizerApiKey ?? "");
+        try
+        {
+            factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.UseContentRoot(contentRoot));
+            return factory.CreateClient();
+        }
+        finally
+        {
+            // The test host has captured its configuration; do not leak the key to later tests/processes.
+            Environment.SetEnvironmentVariable("OrganizerApiKey", previousOrganizerApiKey);
+        }
     }
 
     public IServiceProvider Services => factory!.Services;

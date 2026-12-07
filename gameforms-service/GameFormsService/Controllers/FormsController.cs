@@ -30,10 +30,11 @@ public class FormsController(AppDbContext db, WorkflowService workflow) : Contro
     }
 
     [HttpGet]
-    public async Task<IActionResult> List([FromQuery] int? formSetId)
+    public async Task<IActionResult> List([FromQuery] int? formSetId, [FromQuery] int[]? formSetIds)
     {
         var query = db.Forms.AsNoTracking().AsQueryable();
         if (formSetId.HasValue) query = query.Where(x => x.FormSetId == formSetId.Value);
+        else if (formSetIds is { Length: > 0 }) query = query.Where(x => formSetIds.Contains(x.FormSetId));
         return Ok(await query.OrderByDescending(x => x.Id)
             .Select(x => new { x.Id, x.FormSetId, x.TaskId, TaskTitle = x.Task.Title, x.Status, x.CreatedAt }).ToListAsync());
     }
@@ -44,6 +45,13 @@ public class FormsController(AppDbContext db, WorkflowService workflow) : Contro
         var form = await db.Forms.AsNoTracking().Where(x => x.Id == id)
             .Select(x => new { x.Id, x.FormSetId, x.TaskId, TaskTitle = x.Task.Title, x.Status, x.CreatedAt }).FirstOrDefaultAsync();
         return form is null ? NotFound(new { error = "Форма не найдена." }) : Ok(form);
+    }
+
+    [HttpDelete("{id:int}")]
+    public async Task<IActionResult> Delete(int id)
+    {
+        await workflow.DeleteForm(id);
+        return NoContent();
     }
 
     [HttpPost("{id:int}/prepare")]

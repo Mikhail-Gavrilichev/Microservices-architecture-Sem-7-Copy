@@ -15,11 +15,19 @@ public class FormSetsController(AppDbContext db, WorkflowService workflow) : Con
         => StatusCode(201, await workflow.GenerateSets(request));
 
     [HttpGet]
-    public async Task<IActionResult> List([FromQuery] int? gameId)
+    public async Task<IActionResult> List([FromQuery] int? gameId, [FromQuery] int? page, [FromQuery] int? pageSize)
     {
         var query = db.FormSets.AsNoTracking().AsQueryable();
         if (gameId.HasValue) query = query.Where(x => x.GameId == gameId.Value);
-        return Ok(await query.OrderByDescending(x => x.Id).ToListAsync());
+        var ordered = query.OrderByDescending(x => x.Id);
+        if (!page.HasValue && !pageSize.HasValue)
+            return Ok(await ordered.ToListAsync()); // Сохраняем прежний ответ для клиентов без пагинации.
+
+        var currentPage = Math.Max(1, page ?? 1);
+        var currentPageSize = Math.Clamp(pageSize ?? 20, 1, 100);
+        var totalCount = await query.CountAsync();
+        var items = await ordered.Skip((currentPage - 1) * currentPageSize).Take(currentPageSize).ToListAsync();
+        return Ok(new { Items = items, Page = currentPage, PageSize = currentPageSize, TotalCount = totalCount });
     }
 
     [HttpGet("{id:int}")]

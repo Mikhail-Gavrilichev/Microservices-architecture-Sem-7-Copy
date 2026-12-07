@@ -1,4 +1,8 @@
-const state = { games: [], tasks: [], sets: [], details: {}, tab: 'games', selectedGame: null, selectedTask: null, textEdit: null };
+const state = {
+  games: [], tasks: [], sets: [], details: {}, loadedFormSets: new Set(),
+  setGameId: null, setPage: 1, setPageSize: 20, setTotal: 0,
+  tab: 'games', selectedGame: null, selectedTask: null, textEdit: null,
+};
 const $ = (selector) => document.querySelector(selector);
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const statusNames = { Draft: 'Черновик', Published: 'Опубликовано', Created: 'Создан', Prepared: 'Подготовлен', Printed: 'Напечатан', Issued: 'Выдан' };
@@ -8,8 +12,24 @@ function toast(message, error = false) {
   const node = $('#toast'); node.textContent = message; node.className = (error ? 'error ' : '') + 'visible';
   clearTimeout(toastTimer); toastTimer = setTimeout(() => node.className = '', 4000);
 }
-async function api(path, method = 'GET', body) {
-  const response = await fetch('/api' + path, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+let organizerApiKey = sessionStorage.getItem('gameforms.organizerApiKey') || '';
+let refreshSequence = 0;
+let setLoadSequence = 0;
+
+async function api(path, method = 'GET', body, retriedAuth = false) {
+  const headers = body === undefined ? {} : { 'Content-Type': 'application/json' };
+  if (organizerApiKey) headers['X-Organizer-Key'] = organizerApiKey;
+  const response = await fetch('/api' + path, {
+    method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (response.status === 401 && !retriedAuth) {
+    const key = window.prompt('Введите ключ организатора для доступа к задачам.');
+    if (key) {
+      organizerApiKey = key;
+      sessionStorage.setItem('gameforms.organizerApiKey', key);
+      return api(path, method, body, true);
+    }
+  }
   let data; try { data = await response.json(); } catch { data = null; }
   if (!response.ok) {
     const validation = data?.errors ? Object.values(data.errors).flat().join(' ') : '';
@@ -17,22 +37,72 @@ async function api(path, method = 'GET', body) {
   }
   return data;
 }
-async function refresh() {
-  // Все формы одним запросом (GET /api/forms) вместо отдельного GET /api/formsets/{id} на каждый
-  // комплект: раньше это был N+1 HTTP-запросов. Формы группируются по комплекту на клиенте.
-  const [games, tasks, sets, forms] = await Promise.all([api('/games'), api('/tasks'), api('/formsets'), api('/forms')]);
-  state.games = games; state.tasks = tasks; state.sets = sets;
-  const bySet = new Map();
-  for (const f of forms) { if (!bySet.has(f.formSetId)) bySet.set(f.formSetId, []); bySet.get(f.formSetId).push(f); }
-  state.details = Object.fromEntries(sets.map((set) => [set.id, {
-    ...set,
-    forms: (bySet.get(set.id) || []).sort((a, b) => a.id - b.id),
-  }]));
+
+async function refresh(invalidateSetId = null) {
+  const sequence = ++refreshSequence;
+  if (invalidateSetId !== null) {
+    ++setLoadSequence; // Не даём уже выполняющемуся запросу вернуть устаревшее состояние формы.
+    delete state.details[invalidateSetId];
+    state.loadedFormSets.delete(invalidateSetId);
+  }
+  const [games, tasks] = await Promise.all([api('/games'), api('/tasks')]);
+  if (sequence !== refreshSequence) return;
+  state.games = games;
+  state.tasks = tasks;
+  if (!state.games.some(game => game.id === state.setGameId)) {
+    state.setGameId = state.games.find(game => game.status === 'Published')?.id ?? null;
+    state.setPage = 1;
+  }
+  state.sets = [];
+  state.setTotal = 0;
   render();
+  await loadSetsPage();
+}
+
+async function loadSetsPage() {
+  const sequence = ++setLoadSequence;
+  const gameId = state.setGameId;
+  const page = state.setPage;
+  const isCurrent = () => sequence === setLoadSequence && gameId === state.setGameId && page === state.setPage;
+  state.sets = [];
+  state.setTotal = 0;
+  render();
+  if (!gameId) return;
+
+  try {
+    const pageData = await api(`/formsets?gameId=${gameId}&page=${page}&pageSize=${state.setPageSize}`);
+    if (!isCurrent()) return;
+    const totalCount = pageData.totalCount;
+    const maxPage = Math.max(1, Math.ceil(totalCount / state.setPageSize));
+    if (page > maxPage) {
+      state.setPage = maxPage;
+      return loadSetsPage();
+    }
+    const sets = pageData.items || [];
+    const missingIds = sets.filter(set => !state.loadedFormSets.has(set.id)).map(set => set.id);
+    if (missingIds.length) {
+      const query = new URLSearchParams();
+      missingIds.forEach(id => query.append('formSetIds', id));
+      const forms = await api(`/forms?${query.toString()}`);
+      if (!isCurrent()) return;
+      for (const id of missingIds) {
+        state.details[id] = { forms: [] };
+        state.loadedFormSets.add(id);
+      }
+      for (const form of forms) state.details[form.formSetId].forms.push(form);
+      for (const id of missingIds) state.details[id].forms.sort((a, b) => a.id - b.id);
+    }
+    if (!isCurrent()) return;
+    state.sets = sets;
+    state.setTotal = totalCount;
+    render();
+  } catch (error) {
+    if (isCurrent()) toast('Не удалось загрузить комплекты: ' + error.message, true);
+  }
 }
 function optionGames(games) { return '<option value="">Выберите игру</option>' + games.map(g => `<option value="${g.id}">${escapeHtml(g.name)}</option>`).join(''); }
 function render() {
-  $('#gamesCount').textContent = state.games.length; $('#tasksCount').textContent = state.tasks.length; $('#setsCount').textContent = state.sets.length;
+  $('#gamesCount').textContent = state.games.length; $('#tasksCount').textContent = state.tasks.length; $('#setsCount').textContent = state.setTotal;
   $('#statGames').textContent = state.games.length; $('#statPublished').textContent = state.games.filter(g => g.status === 'Published').length; $('#statTasks').textContent = state.tasks.filter(t => t.status === 'Published').length;
   $('#gamesTotal').textContent = `${state.games.length} записей`;
   $('#gamesList').innerHTML = state.games.length ? state.games.map(gameCard).join('') : empty('Пока нет игр', 'Создайте первую игру, чтобы начать подготовку.');
@@ -41,10 +111,19 @@ function render() {
   const filtered = state.tasks.filter(t => !filter.value || String(t.gameId) === filter.value);
   $('#tasksTotal').textContent = `${filtered.length} задач`;
   $('#tasksList').innerHTML = filtered.length ? filtered.map(taskCard).join('') : empty('Задач пока нет', 'Создайте задачу и заполните условие и ответ.');
-  $('#setsList').innerHTML = state.sets.length ? state.sets.map(setCard).join('') : empty('Комплектов пока нет', 'Опубликуйте игру и создайте комплекты для команд.');
+  const setFilter = $('#setGameFilter');
+  setFilter.innerHTML = optionGames(state.games.filter(game => game.status === 'Published'));
+  setFilter.value = state.setGameId == null ? '' : String(state.setGameId);
+  $('#setsList').innerHTML = state.sets.length ? state.sets.map(setCard).join('') : empty(
+    state.setGameId == null ? 'Выберите опубликованную игру' : 'Комплектов на этой странице нет',
+    state.setGameId == null ? 'Сначала опубликуйте игру, чтобы создать комплекты.' : 'Опубликуйте игру и создайте комплекты для команд.');
+  const pageCount = Math.max(1, Math.ceil(state.setTotal / state.setPageSize));
+  $('#setPageInfo').textContent = state.setTotal ? `Страница ${state.setPage} из ${pageCount} · ${state.setTotal} комплектов` : '0 комплектов';
+  $('#setPrev').disabled = state.setPage <= 1 || state.setTotal === 0;
+  $('#setNext').disabled = state.setPage >= pageCount || state.setTotal === 0;
   $('#taskForm').elements.gameId.innerHTML = optionGames(state.games);
-  $('#setsForm').elements.gameId.innerHTML = optionGames(state.games.filter(g => g.status === 'Published')
-);}
+  $('#setsForm').elements.gameId.innerHTML = optionGames(state.games.filter(g => g.status === 'Published'));
+}
 function empty(title, subtitle) { return `<div class="empty"><div style="font-size:27px">▦</div><strong>${title}</strong><span>${subtitle}</span></div>`; }
 function gameCard(g) {
   const open = state.selectedGame === g.id;
@@ -68,7 +147,7 @@ function setCard(s) {
   const assigned = new Set(forms.map(f => f.taskId));
   const available = state.tasks.filter(t => t.gameId === s.gameId && t.status === 'Published' && !assigned.has(t.id));
   return `<article class="card"><div class="card-top"><div><h3 class="card-title">Команда ${escapeHtml(s.teamId)}</h3><p class="card-sub">${escapeHtml(game?.name || `Игра #${s.gameId}`)} · Комплект #${s.id} · ${forms.length} форм</p></div>${badge(s.status)}</div>
-    ${forms.length ? forms.map(f => `<div class="form-row"><div class="form-left"><strong>Форма #${f.id}</strong><span class="muted">${escapeHtml(f.taskTitle)} · задача #${f.taskId}</span>${badge(f.status)}</div><div class="form-controls">${f.status === 'Created' && s.status === 'Created' ? `<button class="mini" data-action="prepare-form" data-id="${f.id}">Подготовить</button>` : ''}${f.status === 'Prepared' && s.status === 'Prepared' ? `<button class="mini" data-action="print-form" data-id="${f.id}">Печать</button>` : ''}</div></div>`).join('') : '<p class="card-body">Формы не добавлены. Назначьте опубликованную задачу ниже.</p>'}
+    ${forms.length ? forms.map(f => `<div class="form-row"><div class="form-left"><strong>Форма #${f.id}</strong><span class="muted">${escapeHtml(f.taskTitle)} · задача #${f.taskId}</span>${badge(f.status)}</div><div class="form-controls">${s.status === 'Created' ? `<button class="mini warn" data-action="delete-form" data-id="${f.id}">Удалить форму</button>` : ''}${f.status === 'Created' && s.status === 'Created' ? `<button class="mini" data-action="prepare-form" data-id="${f.id}">Подготовить</button>` : ''}${f.status === 'Prepared' && s.status === 'Prepared' ? `<button class="mini" data-action="print-form" data-id="${f.id}">Печать</button>` : ''}</div></div>`).join('') : '<p class="card-body">Формы не добавлены. Назначьте опубликованную задачу ниже.</p>'}
     ${s.status === 'Created' ? `<div class="add-form"><select class="form-task-select" data-set="${s.id}" aria-label="Задача для набора ${s.id}"><option value="">Выберите задачу</option>${available.map(t => `<option value="${t.id}">${escapeHtml(t.title)}</option>`).join('')}</select><button class="mini" data-action="add-form" data-id="${s.id}" ${available.length ? '' : 'disabled'}>＋ Добавить форму</button></div>` : ''}
     <div class="card-actions">${s.status === 'Created' ? `<button class="mini accent" data-action="prepare-set" data-id="${s.id}">Подготовить комплект</button>` : ''}${s.status === 'Prepared' ? `<button class="mini accent" data-action="print-set" data-id="${s.id}">Напечатать комплект</button>` : ''}${s.status === 'Printed' ? `<button class="mini accent" data-action="issue-set" data-id="${s.id}">Выдать команде →</button>` : ''}${['Printed', 'Issued'].includes(s.status) ? `<button class="mini" data-action="print-view" data-id="${s.id}">Лист для печати ↗</button>` : ''}</div></article>`;
 }
@@ -79,7 +158,10 @@ function switchTab(tab) {
   $('#breadcrumb').textContent = ({ games: 'Игры', tasks: 'Задачи', sets: 'Комплекты форм' })[tab];
 }
 function printView(id) {
-  const detail = state.details[id]; const game = state.games.find(g => g.id === detail.gameId);
+  const detail = state.details[id];
+  const set = state.sets.find(item => item.id === id);
+  if (!detail || !set) { toast('Данные комплекта не загружены. Обновите страницу.', true); return; }
+  const game = state.games.find(g => g.id === set.gameId);
   const rows = detail.forms.map((f, index) => {
     const task = state.tasks.find(t => t.id === f.taskId);
     return `<section style="padding:24px 0;border-bottom:1px solid #bbb;break-inside:avoid"><h2>Форма #${f.id} · ${index + 1}. ${escapeHtml(task?.title || f.taskTitle)} <small style="font-weight:normal">(${task?.points ?? 1} балл.)</small></h2><p style="white-space:pre-wrap">${escapeHtml(task?.condition || '')}</p><div style="margin-top:42px">Ответ: _________________________________________________________</div></section>`;
@@ -111,14 +193,26 @@ async function run(action, id, button) {
     'prepare-form': `/forms/${id}/prepare`, 'print-form': `/forms/${id}/print`,
     'prepare-set': `/formsets/${id}/prepare`, 'print-set': `/formsets/${id}/print`, 'issue-set': `/formsets/${id}/issue`
   };
+  let affectedSetId = null;
   if (action === 'add-form') {
     const select = document.querySelector(`.form-task-select[data-set="${id}"]`);
     if (!select?.value) throw new Error('Выберите задачу для формы.');
     await api('/forms', 'POST', { formSetId: id, taskId: Number(select.value) });
+    affectedSetId = id;
+  } else if (action === 'delete-form') {
+    const form = Object.values(state.details).flatMap(detail => detail.forms || []).find(item => item.id === id);
+    if (!form) throw new Error('Форма больше не отображается. Обновите страницу.');
+    await api(`/forms/${id}`, 'DELETE');
+    affectedSetId = form.formSetId;
   } else if (routes[action]) {
     await api(routes[action], 'POST');
+    if (action.endsWith('-set')) affectedSetId = id;
+    else if (action === 'prepare-form' || action === 'print-form') {
+      const form = Object.values(state.details).flatMap(detail => detail.forms || []).find(item => item.id === id);
+      affectedSetId = form?.formSetId ?? null;
+    }
   } else return;
-  toast('Готово! Изменения сохранены.'); await refresh();
+  toast('Готово! Изменения сохранены.'); await refresh(affectedSetId);
 }
 document.addEventListener('click', async (event) => {
   const nav = event.target.closest('[data-tab]'); if (nav) { switchTab(nav.dataset.tab); return; }
@@ -132,6 +226,18 @@ document.addEventListener('click', async (event) => {
   try { await run(action.dataset.action, Number(action.dataset.id), action); } catch (error) { toast(error.message, true); } finally { action.disabled = false; }
 });
 $('#taskFilter').addEventListener('change', render);
+$('#setGameFilter').addEventListener('change', (event) => {
+  state.setGameId = Number(event.currentTarget.value) || null;
+  state.setPage = 1;
+  loadSetsPage();
+});
+$('#setPrev').addEventListener('click', () => {
+  if (state.setPage > 1) { state.setPage--; loadSetsPage(); }
+});
+$('#setNext').addEventListener('click', () => {
+  const pages = Math.max(1, Math.ceil(state.setTotal / state.setPageSize));
+  if (state.setPage < pages) { state.setPage++; loadSetsPage(); }
+});
 $('#gameForm').addEventListener('submit', async (event) => {
   event.preventDefault(); const form = event.currentTarget;
   try { await api('/games', 'POST', { name: form.elements.name.value, description: form.elements.description.value }); form.closest('dialog').close(); form.reset(); toast('Игра создана.'); await refresh(); } catch (error) { toast(error.message, true); }
@@ -151,7 +257,12 @@ $('#taskForm').addEventListener('submit', async (event) => {
 $('#setsForm').addEventListener('submit', async (event) => {
   event.preventDefault(); const form = event.currentTarget;
   const teamIds = form.elements.teams.value.split(/[,\n;]+/).map(x => x.trim()).filter(Boolean);
-  try { await api('/formsets/generate', 'POST', { gameId: Number(form.elements.gameId.value), teamIds }); form.closest('dialog').close(); form.reset(); switchTab('sets'); toast('Комплекты созданы для всех команд.'); await refresh(); } catch (error) { toast(error.message, true); }
+  try {
+    const gameId = Number(form.elements.gameId.value);
+    await api('/formsets/generate', 'POST', { gameId, teamIds });
+    state.setGameId = gameId; state.setPage = 1;
+    form.closest('dialog').close(); form.reset(); switchTab('sets'); toast('Комплекты созданы для всех команд.'); await refresh();
+  } catch (error) { toast(error.message, true); }
 });
 $('#textForm').addEventListener('submit', async (event) => {
   event.preventDefault(); const form = event.currentTarget; const { id, kind } = state.textEdit;

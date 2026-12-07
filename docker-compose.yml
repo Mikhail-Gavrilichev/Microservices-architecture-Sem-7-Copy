@@ -32,8 +32,9 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ConnectionStrings__Default: "Host=gameforms-db;Port=5432;Database=gameforms;Username=gameforms;Password=${POSTGRES_PASSWORD:-gameforms_dev_password}"
+      OrganizerApiKey: ${ORGANIZER_API_KEY:-}
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     depends_on:
       gameforms-db:
         condition: service_healthy
@@ -44,7 +45,7 @@ services:
       context: ./gameforms-service
       dockerfile: frontend/Dockerfile
     ports:
-      - "8081:80"
+      - "127.0.0.1:8081:80"
     depends_on:
       gameforms-backend:
         condition: service_started
@@ -74,10 +75,11 @@ services:
       ASPNETCORE_ENVIRONMENT: Production
       GameFormsUrl: ${GAMEFORMS_URL:-http://gameforms-backend:8080}
       ConnectionStrings__Default: "Host=checking-db;Port=5432;Database=checking_db;Username=checking_user;Password=${CHECKING_DB_PASSWORD:-checking_dev_password}"
+      OrganizerApiKey: ${ORGANIZER_API_KEY:-}
     volumes:
       - checking_photos:/app/photos
     ports:
-      - "8090:8080"
+      - "127.0.0.1:8090:8080"
     depends_on:
       checking-db:
         condition: service_healthy
@@ -88,7 +90,7 @@ services:
       context: ./checking-service
       dockerfile: frontend/Dockerfile
     ports:
-      - "8091:80"
+      - "127.0.0.1:8091:80"
     depends_on:
       checking-backend:
         condition: service_started

@@ -21,10 +21,11 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ConnectionStrings__Default: "Host=db;Port=5432;Database=checking_db;Username=checking_user;Password=${CHECKING_DB_PASSWORD:-checking_dev_password}"
+      OrganizerApiKey: ${ORGANIZER_API_KEY:-}
     volumes:
       - checking_photos:/app/photos
     ports:
-      - "8090:8080"
+      - "127.0.0.1:8090:8080"
     depends_on:
       db:
         condition: service_healthy
@@ -35,7 +36,7 @@ services:
       context: .
       dockerfile: frontend/Dockerfile
     ports:
-      - "8091:80"
+      - "127.0.0.1:8091:80"
     depends_on:
       backend:
         condition: service_started
