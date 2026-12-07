@@ -79,6 +79,7 @@ const writeLS = (key, value) => {
 let organizerApiKey = sessionStorage.getItem('verdict.organizerApiKey') || '';
 let organizerKeyPrompt = null;
 let authGeneration = 0;
+let sessionGeneration = 0;
 let photoSessionGeneration = 0;
 const PHOTO_URL_CACHE_LIMIT = 24;
 const photoObjectUrls = new Map();
@@ -218,7 +219,26 @@ async function setProtectedPhoto(img, src) {
 
 /* --------------------------------------------------------------- вход */
 
+function isCurrentSession(generation, role) {
+  return generation === sessionGeneration && state.user?.role === role;
+}
+
+function clearOrganizerData() {
+  state.judges = [];
+  state.queue = [];
+  state.results = [];
+  state.myChecks = [];
+  $('#judgeInfo').textContent = '';
+  $('#judgeList').replaceChildren();
+  $('#assignJudge').replaceChildren();
+  $('#queueInfo').textContent = '';
+  $('#queueList').replaceChildren();
+  $('#resultInfo').textContent = '';
+  $('#resultList').replaceChildren();
+}
+
 function startSession(user) {
+  sessionGeneration += 1;
   state.user = user;
   writeLS(LS.user, user);
   writeLS(LS.lastName, user.name);
@@ -228,11 +248,13 @@ function startSession(user) {
 function logout() {
   const previousName = state.user?.name || '';
   authGeneration += 1;
+  sessionGeneration += 1;
   photoSessionGeneration += 1;
   organizerApiKey = '';
   organizerKeyPrompt = null;
   sessionStorage.removeItem('verdict.organizerApiKey');
   queuePhotoObserver?.disconnect();
+  clearOrganizerData();
   $('#zoomDialog').close();
   $$('img').forEach((img) => {
     if (/^blob:/i.test(img.src)) img.removeAttribute('src');
@@ -870,16 +892,21 @@ function openResubmitDialog(id) {
    ===================================================================== */
 
 async function loadOrganizer() {
+  const generation = sessionGeneration;
+  if (!isCurrentSession(generation, 'organizer')) return;
   showView('organizer');
   updateDemoInfo();
   try {
     const [judges, queue, results] = await Promise.all([api('/judges'), api('/checks/queue'), api('/results')]);
+    if (!isCurrentSession(generation, 'organizer')) return;
     state.judges = judges;
     state.queue = queue;
     state.results = results;
   } catch (error) {
+    if (!isCurrentSession(generation, 'organizer')) return;
     toast('Сервер недоступен: ' + error.message, true);
   }
+  if (!isCurrentSession(generation, 'organizer')) return;
   renderOrganizer();
 }
 

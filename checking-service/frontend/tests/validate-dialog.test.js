@@ -1,7 +1,6 @@
 'use strict';
-/* Регрессия P1 (фото): предпросмотр в диалоге подтверждения и отправляемая версия совпадают.
-   Запуск: node --test checking-service/frontend/tests/
-   Настоящий app.js выполняется в vm с минимальной имитацией DOM; backend имитирует fetch. */
+/* Регрессии фото и выхода: реальный app.js выполняется в vm с минимальной имитацией DOM;
+   backend имитирует fetch. Запуск: node --test checking-service/frontend/tests/ */
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -96,7 +95,7 @@ function createServer() {
 }
 
 /** Одна вкладка браузера: отдельный document, localStorage и состояние app.js. */
-function openTab(server, organizerKey = '') {
+function openTab(server, organizerKey = '', { prompt = () => null } = {}) {
   const registry = new Map();
   const document = {
     querySelector(selector) {
@@ -114,6 +113,7 @@ function openTab(server, organizerKey = '') {
   const context = {
     document,
     console,
+    window: { prompt },
     localStorage: {
       getItem: (k) => (storage.has(k) ? storage.get(k) : null),
       setItem: (k, v) => storage.set(k, String(v)),
@@ -218,6 +218,70 @@ test('выход очищает ключ и освобождает фото; к�
   await pending;
   assert.equal(pendingTab.organizerKey(), null, 'late 401 must not restore the key after logout');
   assert.equal(pendingTab.run('organizerApiKey'), '');
+});
+
+test('выход очищает данные организатора; после отмены ключа они не возвращаются', async () => {
+  const server = createServer();
+  let promptCount = 0;
+  const tab = openTab(server, '', { prompt: () => { promptCount += 1; return null; } });
+  tab.run(`
+    state.user = { name: 'Старый пользователь', role: 'organizer' };
+    state.judges = [{ id: 7, name: 'Старый судья', role: 'Judge', isAvailable: true }];
+    state.queue = [{ id: 88, taskId: 6, status: 'Queued', answer: 'СЕКРЕТНЫЙ ОТВЕТ', correctAnswer: 'СЕКРЕТНЫЙ ЭТАЛОН', photoUrl: null }];
+    state.results = [{ id: 4, submissionId: 88, isCorrect: true, pointsAwarded: 5, createdAt: '2026-12-06T00:00:00Z' }];
+    state.myChecks = [{ id: 88, correctAnswer: 'СЕКРЕТНЫЙ ЭТАЛОН' }];
+    renderOrganizer();
+  `);
+  assert.match(tab.$('#queueList').innerHTML, /СЕКРЕТНЫЙ ОТВЕТ/);
+  assert.match(tab.$('#resultList').innerHTML, /Результат #4/);
+
+  tab.run('logout()');
+  assert.equal(tab.run('state.queue.length + state.results.length + state.judges.length + state.myChecks.length'), 0);
+  assert.equal(tab.$('#judgeInfo').textContent, '');
+  assert.equal(tab.$('#judgeList').innerHTML, '');
+  assert.equal(tab.$('#queueInfo').textContent, '');
+  assert.equal(tab.$('#queueList').innerHTML, '');
+  assert.equal(tab.$('#resultInfo').textContent, '');
+  assert.equal(tab.$('#resultList').innerHTML, '');
+  assert.equal(tab.$('#assignJudge').innerHTML, '');
+
+  server.fetch = async (url) => {
+    const body = { error: 'unauthorized' };
+    return { ok: false, status: 401, json: async () => body };
+  };
+  tab.run("startSession({ name: 'Новый пользователь', role: 'organizer' })");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.ok(promptCount > 0, 'новому пользователю показан запрос ключа');
+  assert.equal(tab.run('state.queue.length + state.results.length + state.judges.length'), 0);
+  assert.doesNotMatch(tab.$('#queueList').innerHTML, /СЕКРЕТНЫЙ/);
+  assert.doesNotMatch(tab.$('#resultList').innerHTML, /Результат #4/);
+});
+
+test('запоздалые успешные ответы организатора после выхода игнорируются', async () => {
+  const pendingRequests = [];
+  const server = createServer();
+  server.fetch = (url) => new Promise((resolve) => pendingRequests.push({ url, resolve }));
+  const tab = openTab(server);
+  tab.run("state.user = { name: 'Организатор', role: 'organizer' }");
+  const loading = tab.run('loadOrganizer()');
+  assert.equal(pendingRequests.length, 3);
+
+  tab.run('logout()');
+  const payloads = {
+    '/api/judges': [{ id: 9, name: 'Запоздалый судья', role: 'Judge', isAvailable: true }],
+    '/api/checks/queue': [{ id: 99, taskId: 6, status: 'Queued', answer: 'ЗАПОЗДАЛЫЙ ОТВЕТ', correctAnswer: 'ЗАПОЗДАЛЫЙ ЭТАЛОН', photoUrl: null }],
+    '/api/results': [{ id: 10, submissionId: 99, isCorrect: true, pointsAwarded: 5, createdAt: '2026-12-06T00:00:00Z' }],
+  };
+  for (const request of pendingRequests) {
+    request.resolve({ ok: true, status: 200, json: async () => payloads[request.url] });
+  }
+  await loading;
+
+  assert.equal(tab.run('state.queue.length + state.results.length + state.judges.length'), 0);
+  assert.equal(tab.$('#judgeList').innerHTML, '');
+  assert.equal(tab.$('#queueList').innerHTML, '');
+  assert.equal(tab.$('#resultList').innerHTML, '');
 });
 
 test('две вкладки: диалог показывает и подтверждает одну и ту же версию фото', async () => {
