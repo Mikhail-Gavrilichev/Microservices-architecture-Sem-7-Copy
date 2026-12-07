@@ -78,15 +78,12 @@ const writeLS = (key, value) => {
 
 let organizerApiKey = sessionStorage.getItem('verdict.organizerApiKey') || '';
 let organizerKeyPrompt = null;
+const photoObjectUrls = new Map();
 
-async function api(path, method = 'GET', body, retriedAuth = false) {
-  const isForm = body instanceof FormData;
-  const headers = isForm || body === undefined ? {} : { 'Content-Type': 'application/json' };
+async function authorizedFetch(url, options = {}, retriedAuth = false) {
+  const headers = { ...(options.headers || {}) };
   if (organizerApiKey) headers['X-Organizer-Key'] = organizerApiKey;
-  const response = await fetch('/api' + path, {
-    method, headers,
-    body: isForm ? body : body === undefined ? undefined : JSON.stringify(body),
-  });
+  const response = await fetch(url, { ...options, headers });
   if (response.status === 401 && !retriedAuth) {
     if (!organizerKeyPrompt) organizerKeyPrompt = Promise.resolve(window.prompt('Введите ключ организатора для доступа к операциям жюри.'));
     const key = organizerApiKey || await organizerKeyPrompt;
@@ -94,13 +91,23 @@ async function api(path, method = 'GET', body, retriedAuth = false) {
     if (key) {
       organizerApiKey = key;
       sessionStorage.setItem('verdict.organizerApiKey', key);
-      return api(path, method, body, true);
+      return authorizedFetch(url, options, true);
     }
   }
   if (response.status === 401 && retriedAuth) {
     organizerApiKey = '';
     sessionStorage.removeItem('verdict.organizerApiKey');
   }
+  return response;
+}
+
+async function api(path, method = 'GET', body) {
+  const isForm = body instanceof FormData;
+  const response = await authorizedFetch('/api' + path, {
+    method,
+    headers: isForm || body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: isForm ? body : body === undefined ? undefined : JSON.stringify(body),
+  });
   let data = null;
   try { data = await response.json(); } catch { data = null; }
   if (!response.ok) {
@@ -109,6 +116,22 @@ async function api(path, method = 'GET', body, retriedAuth = false) {
       || data?.title || `HTTP ${response.status}`);
   }
   return data;
+}
+
+async function protectedPhotoUrl(src) {
+  if (/^(data:|blob:)/i.test(src)) return src;
+  if (photoObjectUrls.has(src)) return photoObjectUrls.get(src);
+  const response = await authorizedFetch(src);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const objectUrl = URL.createObjectURL(await response.blob());
+  photoObjectUrls.set(src, objectUrl);
+  return objectUrl;
+}
+
+async function setProtectedPhoto(img, src) {
+  img.dataset.photoUrl = src;
+  const objectUrl = await protectedPhotoUrl(src);
+  img.src = objectUrl;
 }
 
 /* --------------------------------------------------------------- вход */
@@ -352,15 +375,15 @@ function renderPhoto(item) {
   hint.textContent = 'Нажмите на фото, чтобы увеличить';
   wrap.append(button, hint);
 
-  // Обработчик ставим до src, иначе мгновенная ошибка загрузки потеряется.
-  img.addEventListener('error', () => {
-    wrap.innerHTML = '<div class="photo-error">Не удалось загрузить фотографию.'
-      + '<div><button type="button" class="btn ghost small" id="photoRetry">Повторить</button> '
-      + `<a class="btn ghost small" href="${esc(src)}" target="_blank" rel="noopener">Открыть отдельно</a></div></div>`;
-    $('#photoRetry').addEventListener('click', () => renderPhoto(item));
-  });
-  button.addEventListener('click', () => openZoom(src));
-  img.src = src;
+  img.addEventListener('error', () => showPhotoError(wrap, item));
+  button.addEventListener('click', () => openZoom(img.src));
+  setProtectedPhoto(img, src).catch(() => showPhotoError(wrap, item));
+}
+
+function showPhotoError(wrap, item) {
+  wrap.innerHTML = '<div class="photo-error">Не удалось загрузить фотографию.'
+    + '<div><button type="button" class="btn ghost small" id="photoRetry">Повторить</button></div></div>';
+  $('#photoRetry').addEventListener('click', () => renderPhoto(item));
 }
 
 function openZoom(src) {
@@ -724,8 +747,12 @@ function openValidateDialog(id) {
       if (form.elements.photoVersion.value !== version) return;
       box.innerHTML = '<div class="photo-error">Не удалось показать эту версию фото: возможно, его заменили в другой вкладке. Обновите список решений.</div>';
     });
-    img.src = `/api/submissions/${id}/photo?version=${encodeURIComponent(version)}`;
     box.replaceChildren(img);
+    setProtectedPhoto(img, `/api/submissions/${id}/photo?version=${encodeURIComponent(version)}`)
+      .catch(() => {
+        if (form.elements.photoVersion.value === version)
+          box.innerHTML = '<div class="photo-error">Не удалось показать эту версию фото: возможно, его заменили в другой вкладке. Обновите список решений.</div>';
+      });
   }
   $('#validateDialog').showModal();
 }
@@ -773,6 +800,9 @@ function renderOrganizer() {
   $('#queueList').innerHTML = state.queue.length
     ? state.queue.map(queueItem).join('')
     : '<p class="muted">Очередь пуста.</p>';
+  $$('#queueList img[data-photo-src]').forEach((img) => {
+    setProtectedPhoto(img, img.dataset.photoSrc).catch(() => { img.hidden = true; });
+  });
 
   $('#resultInfo').textContent = state.results.length ? `всего: ${state.results.length}` : '';
   $('#resultList').innerHTML = state.results.length
@@ -787,7 +817,7 @@ function queueItem(check) {
       <span class="badge">${esc(STATUS_LABEL[check.status] || check.status)}</span></div>
     <div class="item-answer">${esc(check.answer)}</div>
     <div class="muted">Эталон: ${esc(check.correctAnswer)}</div>
-    ${src ? `<img class="thumb" src="${esc(src)}" alt="Фотография работы">` : ''}
+    ${src ? `<img class="thumb" data-photo-src="${esc(src)}" alt="Фотография работы">` : ''}
     <div class="item-actions">
       <button class="btn small" data-queue="assign" data-id="${check.id}">Назначить выбранному</button>
       ${check.status === 'Escalated' ? `<button class="btn ghost small" data-queue="escalate" data-id="${check.id}">Найти свободного старшего</button>` : ''}

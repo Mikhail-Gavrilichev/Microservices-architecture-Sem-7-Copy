@@ -38,6 +38,7 @@ class FakeElement {
   get innerHTML() { return this._html; }
   set innerHTML(value) { this._html = String(value); this.children = []; }
   replaceChildren(...nodes) { this._html = ''; this.children = nodes; }
+  append(...nodes) { this.children.push(...nodes); }
   querySelector(selector) { return this.child(selector); }
   querySelectorAll() { return []; }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
@@ -59,9 +60,15 @@ function createServer() {
     sub: { id: 1, teamId: 'team-1', formId: 101, taskId: 5, answer: '42', photoPath: null, status: 'Created' },
     validations: [],
     uploads: 0,
+    photoRequests: [],
     async fetch(url, options = {}) {
       const method = options.method || 'GET';
       const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
+      if (method === 'GET' && (url === '/api/checks/9/photo' || url.startsWith('/api/submissions/1/photo?version='))) {
+        server.photoRequests.push({ url, headers: options.headers || {} });
+        if (options.headers?.['X-Organizer-Key'] !== 'organizer-test-key') return reply(401, { error: 'unauthorized' });
+        return { ...reply(200, {}), blob: async () => ({ type: 'image/jpeg' }) };
+      }
       if (method === 'GET' && url.startsWith('/api/submissions?')) {
         return reply(200, { items: [{ ...server.sub }], page: 1, pageSize: 50, totalCount: 1 });
       }
@@ -89,7 +96,7 @@ function createServer() {
 }
 
 /** Одна вкладка браузера: отдельный document, localStorage и состояние app.js. */
-function openTab(server) {
+function openTab(server, organizerKey = '') {
   const registry = new Map();
   const document = {
     querySelector(selector) {
@@ -101,6 +108,8 @@ function openTab(server) {
     createElement: (tag) => new FakeElement(tag),
   };
   const storage = new Map();
+  if (organizerKey) storage.set('session:verdict.organizerApiKey', organizerKey);
+  let objectUrlIndex = 0;
   const context = {
     document,
     console,
@@ -115,6 +124,7 @@ function openTab(server) {
       removeItem: (k) => storage.delete(`session:${k}`),
     },
     fetch: (url, options) => server.fetch(url, options),
+    URL: { createObjectURL: () => `blob:authorized-photo-${++objectUrlIndex}` },
     FormData: class { append() {} },
     FileReader: class { readAsDataURL(file) { this.result = `data:image/png;base64,${file.name}`; this.onload(); } },
     setTimeout: () => 0,
@@ -136,7 +146,10 @@ function openTab(server) {
       await form.elements.file.dispatch('change');
       await form.dispatch('submit');
     },
-    openValidate: () => vm.runInContext('openValidateDialog(1)', context),
+    async openValidate() {
+      vm.runInContext('openValidateDialog(1)', context);
+      await new Promise((resolve) => setImmediate(resolve));
+    },
     previewImage: () => $('#validatePreview').children.find((n) => n.tagName === 'IMG') || null,
     confirmButton: () => $('#validateForm').querySelector('.btn.primary'),
     submitValidate() {
@@ -148,24 +161,46 @@ function openTab(server) {
   };
 }
 
-const versionOf = (img) => new URL(img.src, 'http://test').searchParams.get('version');
+const versionOf = (img) => new URL(img.dataset.photoUrl, 'http://test').searchParams.get('version');
+
+test('защищённое фото загружается с ключом через fetch и открывается в увеличении и очереди', async () => {
+  const server = createServer();
+  const tab = openTab(server, 'organizer-test-key');
+  tab.run("renderPhoto({ photoUrl: '/api/checks/9/photo' })");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const wrap = tab.$('#photoWrap');
+  const button = wrap.children[0];
+  const image = button.children[0];
+  assert.equal(server.photoRequests.length, 1);
+  assert.equal(server.photoRequests[0].headers['X-Organizer-Key'], 'organizer-test-key');
+  assert.match(image.src, /^blob:authorized-photo-/);
+
+  await button.dispatch('click');
+  assert.equal(tab.$('#zoomImg').src, image.src);
+
+  const queueMarkup = tab.run("queueItem({ id: 9, taskId: 5, status: 'Queued', answer: 'answer', correctAnswer: '42', photoUrl: '/api/checks/9/photo' })");
+  assert.match(queueMarkup, /data-photo-src="\/api\/checks\/9\/photo"/);
+  assert.doesNotMatch(queueMarkup, /<img[^>]+\ssrc=/);
+});
 
 test('две вкладки: диалог показывает и подтверждает одну и ту же версию фото', async () => {
   const server = createServer();
-  const tab1 = openTab(server);
+  const tab1 = openTab(server, 'organizer-test-key');
   await tab1.loadList();
   await tab1.uploadPhoto('A');                 // вкладка 1 загрузила фото A (локальный предпросмотр A)
   assert.equal(server.sub.photoPath, 'v1.png');
 
   server.upload();                             // вкладка 2 заменила фото на B
   await tab1.loadList();                       // вкладка 1 обновила список: текущая версия — B
-  tab1.openValidate();
+  await tab1.openValidate();
 
   const form = tab1.$('#validateForm');
   const img = tab1.previewImage();
   assert.ok(img, 'предпросмотр должен загружаться с сервера, а не из локального кэша');
   assert.equal(versionOf(img), 'v2.png');
-  assert.match(img.src, /^\/api\/submissions\/1\/photo\?version=/);
+  assert.match(img.dataset.photoUrl, /^\/api\/submissions\/1\/photo\?version=/);
+  assert.match(img.src, /^blob:authorized-photo-/);
   assert.equal(form.elements.photoVersion.value, versionOf(img));
 
   // До показа этой версии подтверждение заблокировано и запрос не уходит.
@@ -183,13 +218,13 @@ test('две вкладки: диалог показывает и подтвер
 
 test('после перезагрузки страницы диалог загружает предпросмотр текущей версии', async () => {
   const server = createServer();
-  const before = openTab(server);
+  const before = openTab(server, 'organizer-test-key');
   await before.loadList();
   await before.uploadPhoto('A');
 
-  const reloaded = openTab(server);            // перезагрузка: локального кэша предпросмотров нет
+  const reloaded = openTab(server, 'organizer-test-key'); // перезагрузка: локального кэша предпросмотров нет
   await reloaded.loadList();
-  reloaded.openValidate();
+  await reloaded.openValidate();
   const img = reloaded.previewImage();
   assert.ok(img, 'после перезагрузки предпросмотр должен быть доступен');
   assert.equal(versionOf(img), 'v1.png');

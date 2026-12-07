@@ -9,8 +9,8 @@ From the repository root, with Python 3, Playwright, and its Chromium browser in
 ```bash
 python3 gameforms-service/frontend/benchmarks/benchmark_task_loading.py \
   --baseline fe9e7e913dbbf2bff4427e543d18c7966c909be5 \
-  --candidate HEAD \
-  --trials 5 \
+  --candidate 2a23d891d002a73e4323fe49e3e01dcac3cff1e5 \
+  --trials 3 \
   --output gameforms-service/frontend/benchmarks/benchmark-results.json
 ```
 

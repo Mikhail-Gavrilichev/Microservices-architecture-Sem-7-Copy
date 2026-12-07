@@ -1,5 +1,6 @@
 using GameFormsService.Data;
 using GameFormsService.Models;
+using GameFormsService.Security;
 using GameFormsService.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -10,6 +11,7 @@ namespace GameFormsService.Controllers;
 [Route("api/forms")]
 public class FormsController(AppDbContext db, WorkflowService workflow) : ControllerBase
 {
+    [RequireOrganizerKey]
     [HttpPost]
     public async Task<IActionResult> Create(CreateFormRequest request)
     {
@@ -47,6 +49,7 @@ public class FormsController(AppDbContext db, WorkflowService workflow) : Contro
         return form is null ? NotFound(new { error = "Форма не найдена." }) : Ok(form);
     }
 
+    [RequireOrganizerKey]
     [HttpDelete("{id:int}")]
     public async Task<IActionResult> Delete(int id)
     {
@@ -54,6 +57,7 @@ public class FormsController(AppDbContext db, WorkflowService workflow) : Contro
         return NoContent();
     }
 
+    [RequireOrganizerKey]
     [HttpPost("{id:int}/prepare")]
     public async Task<IActionResult> Prepare(int id)
     {
@@ -61,6 +65,7 @@ public class FormsController(AppDbContext db, WorkflowService workflow) : Contro
         return Ok(new { form.Id, form.FormSetId, form.TaskId, form.Status, form.CreatedAt });
     }
 
+    [RequireOrganizerKey]
     [HttpPost("{id:int}/print")]
     public async Task<IActionResult> Print(int id)
     {

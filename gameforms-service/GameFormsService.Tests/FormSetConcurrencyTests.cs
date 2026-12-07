@@ -254,6 +254,30 @@ public class FormSetConcurrencyTests : IAsyncLifetime
             gameId, title = "Без прав", condition = "", correctAnswer = "", points = 1
         });
         Assert.Equal(HttpStatusCode.Unauthorized, unauthorizedCreate.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await securedHttp.PostAsJsonAsync("/api/games", new { name = "Без ключа", description = "" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await securedHttp.PutAsJsonAsync($"/api/games/{gameId}/rules", new { value = "Изменено" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await securedHttp.PutAsJsonAsync($"/api/games/{gameId}/form-rules", new { value = "Изменено" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await securedHttp.PostAsync($"/api/games/{gameId}/publish", content: null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await securedHttp.PostAsJsonAsync("/api/formsets/generate", new { gameId, teamIds = new[] { "team-unauthorized" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await securedHttp.PostAsync("/api/formsets/1/prepare", content: null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await securedHttp.PostAsync("/api/formsets/1/print", content: null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await securedHttp.PostAsync("/api/formsets/1/issue", content: null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await securedHttp.PostAsJsonAsync("/api/forms", new { formSetId = 1, taskId })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await securedHttp.PostAsync("/api/forms/1/prepare", content: null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await securedHttp.PostAsync("/api/forms/1/print", content: null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await securedHttp.DeleteAsync("/api/forms/1")).StatusCode);
 
         using var getTask = new HttpRequestMessage(HttpMethod.Get, $"/api/tasks/{taskId}");
         getTask.Headers.Add("X-Organizer-Key", organizerKey);

@@ -1,5 +1,6 @@
 using GameFormsService.Data;
 using GameFormsService.Models;
+using GameFormsService.Security;
 using GameFormsService.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -10,6 +11,7 @@ namespace GameFormsService.Controllers;
 [Route("api/formsets")]
 public class FormSetsController(AppDbContext db, WorkflowService workflow) : ControllerBase
 {
+    [RequireOrganizerKey]
     [HttpPost("generate")]
     public async Task<IActionResult> Generate(GenerateFormSetsRequest request)
         => StatusCode(201, await workflow.GenerateSets(request));
@@ -41,12 +43,15 @@ public class FormSetsController(AppDbContext db, WorkflowService workflow) : Con
         return Ok(new { set.Id, set.GameId, set.TeamId, set.Status, set.CreatedAt, Forms = forms });
     }
 
+    [RequireOrganizerKey]
     [HttpPost("{id:int}/prepare")]
     public async Task<IActionResult> Prepare(int id) => Ok(await workflow.PrepareSet(id));
 
+    [RequireOrganizerKey]
     [HttpPost("{id:int}/print")]
     public async Task<IActionResult> Print(int id) => Ok(await workflow.PrintSet(id));
 
+    [RequireOrganizerKey]
     [HttpPost("{id:int}/issue")]
     public async Task<IActionResult> Issue(int id) => Ok(await workflow.IssueSet(id));
 }

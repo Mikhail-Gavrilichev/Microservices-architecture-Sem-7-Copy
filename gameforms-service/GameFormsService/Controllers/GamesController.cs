@@ -1,5 +1,6 @@
 using GameFormsService.Data;
 using GameFormsService.Models;
+using GameFormsService.Security;
 using GameFormsService.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -10,6 +11,7 @@ namespace GameFormsService.Controllers;
 [Route("api/games")]
 public class GamesController(AppDbContext db, WorkflowService workflow) : ControllerBase
 {
+    [RequireOrganizerKey]
     [HttpPost]
     public async Task<IActionResult> Create(CreateGameRequest request)
     {
@@ -61,12 +63,15 @@ public class GamesController(AppDbContext db, WorkflowService workflow) : Contro
         return game is null ? NotFound(new { error = "Игра не найдена." }) : Ok(game);
     }
 
+    [RequireOrganizerKey]
     [HttpPut("{id:int}/rules")]
     public async Task<IActionResult> Rules(int id, TextRequest request) => Ok(await workflow.UpdateGameText(id, request.Value, false));
 
+    [RequireOrganizerKey]
     [HttpPut("{id:int}/form-rules")]
     public async Task<IActionResult> FormRules(int id, TextRequest request) => Ok(await workflow.UpdateGameText(id, request.Value, true));
 
+    [RequireOrganizerKey]
     [HttpPost("{id:int}/publish")]
     public async Task<IActionResult> Publish(int id) => Ok(await workflow.PublishGame(id));
 }
