@@ -64,7 +64,7 @@ function createServer() {
     async fetch(url, options = {}) {
       const method = options.method || 'GET';
       const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
-      if (method === 'GET' && (url === '/api/checks/9/photo' || url.startsWith('/api/submissions/1/photo?version='))) {
+      if (method === 'GET' && (/^\/api\/checks\/\d+\/photo$/.test(url) || url.startsWith('/api/submissions/1/photo?version='))) {
         server.photoRequests.push({ url, headers: options.headers || {} });
         if (options.headers?.['X-Organizer-Key'] !== 'organizer-test-key') return reply(401, { error: 'unauthorized' });
         return { ...reply(200, {}), blob: async () => ({ type: 'image/jpeg' }) };
@@ -109,6 +109,7 @@ function openTab(server, organizerKey = '') {
   };
   const storage = new Map();
   if (organizerKey) storage.set('session:verdict.organizerApiKey', organizerKey);
+  const revokedObjectUrls = [];
   let objectUrlIndex = 0;
   const context = {
     document,
@@ -124,7 +125,10 @@ function openTab(server, organizerKey = '') {
       removeItem: (k) => storage.delete(`session:${k}`),
     },
     fetch: (url, options) => server.fetch(url, options),
-    URL: { createObjectURL: () => `blob:authorized-photo-${++objectUrlIndex}` },
+    URL: {
+      createObjectURL: () => `blob:authorized-photo-${++objectUrlIndex}`,
+      revokeObjectURL: (url) => revokedObjectUrls.push(url),
+    },
     FormData: class { append() {} },
     FileReader: class { readAsDataURL(file) { this.result = `data:image/png;base64,${file.name}`; this.onload(); } },
     setTimeout: () => 0,
@@ -137,6 +141,8 @@ function openTab(server, organizerKey = '') {
   const $ = (selector) => document.querySelector(selector);
   return {
     $,
+    revokedObjectUrls,
+    organizerKey: () => storage.get('session:verdict.organizerApiKey') || null,
     run: (code) => vm.runInContext(code, context),
     loadList: () => vm.runInContext('loadParticipant(1)', context),
     async uploadPhoto(fileName) {
@@ -182,6 +188,36 @@ test('защищённое фото загружается с ключом че�
   const queueMarkup = tab.run("queueItem({ id: 9, taskId: 5, status: 'Queued', answer: 'answer', correctAnswer: '42', photoUrl: '/api/checks/9/photo' })");
   assert.match(queueMarkup, /data-photo-src="\/api\/checks\/9\/photo"/);
   assert.doesNotMatch(queueMarkup, /<img[^>]+\ssrc=/);
+});
+
+test('выход очищает ключ и освобождает фото; кэш ограничен', async () => {
+  const server = createServer();
+  const tab = openTab(server, 'organizer-test-key');
+  await tab.run("Promise.all(Array.from({ length: 30 }, (_, i) => protectedPhotoUrl(`/api/checks/${i + 1}/photo`)))");
+  assert.equal(tab.run('photoObjectUrls.size'), 24);
+  assert.equal(tab.revokedObjectUrls.length, 6);
+
+  tab.run("renderPhoto({ photoUrl: '/api/checks/100/photo' })");
+  await new Promise((resolve) => setImmediate(resolve));
+  const photoUrl = tab.$('#photoWrap').children[0].children[0].src;
+  tab.run('logout()');
+
+  assert.equal(tab.organizerKey(), null);
+  assert.equal(tab.run('organizerApiKey'), '');
+  assert.equal(tab.run('photoObjectUrls.size'), 0);
+  assert.equal(tab.run('evictedPhotoObjectUrls.size'), 0);
+  assert.ok(tab.revokedObjectUrls.includes(photoUrl));
+
+  let finishUnauthorizedRequest;
+  const pendingServer = createServer();
+  pendingServer.fetch = () => new Promise((resolve) => { finishUnauthorizedRequest = resolve; });
+  const pendingTab = openTab(pendingServer, 'another-organizer-key');
+  const pending = pendingTab.run("authorizedFetch('/api/checks/1/photo')");
+  pendingTab.run('logout()');
+  finishUnauthorizedRequest({ status: 401, ok: false, json: async () => ({}) });
+  await pending;
+  assert.equal(pendingTab.organizerKey(), null, 'late 401 must not restore the key after logout');
+  assert.equal(pendingTab.run('organizerApiKey'), '');
 });
 
 test('две вкладки: диалог показывает и подтверждает одну и ту же версию фото', async () => {

@@ -124,7 +124,7 @@ HTTP-порты Compose привязаны к `127.0.0.1`: `8080`/`8081` — с�
 ```bash
 dotnet test gameforms-service/GameFormsService.Tests    # добавление формы и подготовка комплекта при параллельной работе
 dotnet test checking-service/CheckingService.Tests      # версия фото, старые результаты, очередь после сбоя, политика назначения
-node --test checking-service/frontend/tests/            # диалог подтверждения фото: две вкладки и перезагрузка
+node --test checking-service/frontend/tests/            # фото: защищённая загрузка, выход/очистка ключа и Blob URL, две вкладки
 ```
 
 ## Структура

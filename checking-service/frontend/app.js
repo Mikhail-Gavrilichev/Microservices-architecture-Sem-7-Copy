@@ -78,23 +78,95 @@ const writeLS = (key, value) => {
 
 let organizerApiKey = sessionStorage.getItem('verdict.organizerApiKey') || '';
 let organizerKeyPrompt = null;
+let authGeneration = 0;
+let photoSessionGeneration = 0;
+const PHOTO_URL_CACHE_LIMIT = 24;
 const photoObjectUrls = new Map();
+const evictedPhotoObjectUrls = new Set();
+
+function photoUrlInUse(url) {
+  return $$('.thumb, #photoWrap img, #zoomImg').some((img) => img.src === url);
+}
+
+function releaseUnusedPhotoUrls(all = false) {
+  for (const url of evictedPhotoObjectUrls) {
+    if (!all && photoUrlInUse(url)) continue;
+    URL.revokeObjectURL(url);
+    evictedPhotoObjectUrls.delete(url);
+  }
+  if (all) {
+    for (const url of photoObjectUrls.values()) URL.revokeObjectURL(url);
+    photoObjectUrls.clear();
+  }
+}
+
+function cachePhotoObjectUrl(src, url) {
+  const previousUrl = photoObjectUrls.get(src);
+  if (previousUrl) {
+    photoObjectUrls.delete(src);
+    if (photoUrlInUse(previousUrl)) evictedPhotoObjectUrls.add(previousUrl);
+    else URL.revokeObjectURL(previousUrl);
+  }
+  while (photoObjectUrls.size >= PHOTO_URL_CACHE_LIMIT) {
+    const [oldSrc, oldUrl] = photoObjectUrls.entries().next().value;
+    photoObjectUrls.delete(oldSrc);
+    if (photoUrlInUse(oldUrl)) evictedPhotoObjectUrls.add(oldUrl);
+    else URL.revokeObjectURL(oldUrl);
+  }
+  photoObjectUrls.set(src, url);
+}
+
+function updateQueuePhoto(img, visible) {
+  img.dataset.photoVisible = visible ? 'true' : 'false';
+  if (!visible) {
+    if (img.dataset.photoLoaded) {
+      img.removeAttribute('src');
+      delete img.dataset.photoLoaded;
+      releaseUnusedPhotoUrls();
+    }
+    return;
+  }
+  if (img.dataset.photoLoaded || img.dataset.photoLoading) return;
+  img.dataset.photoLoading = 'true';
+  setProtectedPhoto(img, img.dataset.photoSrc).then(() => { img.dataset.photoLoaded = 'true'; })
+    .catch(() => { img.hidden = true; })
+    .finally(() => {
+      delete img.dataset.photoLoading;
+      if (img.dataset.photoVisible !== 'true' || img.isConnected === false) {
+        img.removeAttribute('src');
+        delete img.dataset.photoLoaded;
+        releaseUnusedPhotoUrls();
+      }
+    });
+}
+
+const queuePhotoObserver = typeof IntersectionObserver === 'function'
+  ? new IntersectionObserver((entries) => {
+    for (const entry of entries) updateQueuePhoto(entry.target, entry.isIntersecting);
+  }, { rootMargin: '120px' })
+  : null;
+
+function loadQueuePhoto(img) {
+  if (queuePhotoObserver) queuePhotoObserver.observe(img);
+  else setProtectedPhoto(img, img.dataset.photoSrc).catch(() => { img.hidden = true; });
+}
 
 async function authorizedFetch(url, options = {}, retriedAuth = false) {
+  const generation = authGeneration;
   const headers = { ...(options.headers || {}) };
   if (organizerApiKey) headers['X-Organizer-Key'] = organizerApiKey;
   const response = await fetch(url, { ...options, headers });
-  if (response.status === 401 && !retriedAuth) {
+  if (response.status === 401 && !retriedAuth && generation === authGeneration) {
     if (!organizerKeyPrompt) organizerKeyPrompt = Promise.resolve(window.prompt('Введите ключ организатора для доступа к операциям жюри.'));
     const key = organizerApiKey || await organizerKeyPrompt;
     organizerKeyPrompt = null;
-    if (key) {
+    if (key && generation === authGeneration) {
       organizerApiKey = key;
       sessionStorage.setItem('verdict.organizerApiKey', key);
       return authorizedFetch(url, options, true);
     }
   }
-  if (response.status === 401 && retriedAuth) {
+  if (response.status === 401 && retriedAuth && generation === authGeneration) {
     organizerApiKey = '';
     sessionStorage.removeItem('verdict.organizerApiKey');
   }
@@ -118,20 +190,30 @@ async function api(path, method = 'GET', body) {
   return data;
 }
 
-async function protectedPhotoUrl(src) {
+async function protectedPhotoUrl(src, generation = photoSessionGeneration) {
   if (/^(data:|blob:)/i.test(src)) return src;
-  if (photoObjectUrls.has(src)) return photoObjectUrls.get(src);
+  if (photoObjectUrls.has(src)) {
+    const cached = photoObjectUrls.get(src);
+    photoObjectUrls.delete(src);
+    photoObjectUrls.set(src, cached);
+    return cached;
+  }
   const response = await authorizedFetch(src);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const objectUrl = URL.createObjectURL(await response.blob());
-  photoObjectUrls.set(src, objectUrl);
+  if (generation !== photoSessionGeneration) {
+    URL.revokeObjectURL(objectUrl);
+    return null;
+  }
+  cachePhotoObjectUrl(src, objectUrl);
   return objectUrl;
 }
 
 async function setProtectedPhoto(img, src) {
+  const generation = photoSessionGeneration;
   img.dataset.photoUrl = src;
-  const objectUrl = await protectedPhotoUrl(src);
-  img.src = objectUrl;
+  const objectUrl = await protectedPhotoUrl(src, generation);
+  if (objectUrl && generation === photoSessionGeneration) img.src = objectUrl;
 }
 
 /* --------------------------------------------------------------- вход */
@@ -145,6 +227,18 @@ function startSession(user) {
 
 function logout() {
   const previousName = state.user?.name || '';
+  authGeneration += 1;
+  photoSessionGeneration += 1;
+  organizerApiKey = '';
+  organizerKeyPrompt = null;
+  sessionStorage.removeItem('verdict.organizerApiKey');
+  queuePhotoObserver?.disconnect();
+  $('#zoomDialog').close();
+  $$('img').forEach((img) => {
+    if (/^blob:/i.test(img.src)) img.removeAttribute('src');
+  });
+  $('#zoomImg').src = '';
+  releaseUnusedPhotoUrls(true);
   state.user = null;
   localStorage.removeItem(LS.user);
   state.pool = [];
@@ -355,6 +449,7 @@ function photoSrc(url) {
 function renderPhoto(item) {
   const wrap = $('#photoWrap');
   wrap.textContent = '';
+  releaseUnusedPhotoUrls();
   const src = photoSrc(item.photoUrl);
   if (!src) {
     wrap.innerHTML = '<div class="photo-empty">Фотография не приложена</div>';
@@ -383,6 +478,7 @@ function renderPhoto(item) {
 function showPhotoError(wrap, item) {
   wrap.innerHTML = '<div class="photo-error">Не удалось загрузить фотографию.'
     + '<div><button type="button" class="btn ghost small" id="photoRetry">Повторить</button></div></div>';
+  releaseUnusedPhotoUrls();
   $('#photoRetry').addEventListener('click', () => renderPhoto(item));
 }
 
@@ -746,12 +842,16 @@ function openValidateDialog(id) {
     img.addEventListener('error', () => {
       if (form.elements.photoVersion.value !== version) return;
       box.innerHTML = '<div class="photo-error">Не удалось показать эту версию фото: возможно, его заменили в другой вкладке. Обновите список решений.</div>';
+      releaseUnusedPhotoUrls();
     });
     box.replaceChildren(img);
+    releaseUnusedPhotoUrls();
     setProtectedPhoto(img, `/api/submissions/${id}/photo?version=${encodeURIComponent(version)}`)
       .catch(() => {
-        if (form.elements.photoVersion.value === version)
+        if (form.elements.photoVersion.value === version) {
           box.innerHTML = '<div class="photo-error">Не удалось показать эту версию фото: возможно, его заменили в другой вкладке. Обновите список решений.</div>';
+          releaseUnusedPhotoUrls();
+        }
       });
   }
   $('#validateDialog').showModal();
@@ -797,12 +897,12 @@ function renderOrganizer() {
     + state.judges.map((j) => `<option value="${j.id}">${esc(j.name)} · ${j.role === 'SeniorJudge' ? 'старшее' : 'жюри'}</option>`).join('');
 
   $('#queueInfo').textContent = state.queue.length ? `в очереди: ${state.queue.length}` : '';
+  queuePhotoObserver?.disconnect();
   $('#queueList').innerHTML = state.queue.length
     ? state.queue.map(queueItem).join('')
     : '<p class="muted">Очередь пуста.</p>';
-  $$('#queueList img[data-photo-src]').forEach((img) => {
-    setProtectedPhoto(img, img.dataset.photoSrc).catch(() => { img.hidden = true; });
-  });
+  releaseUnusedPhotoUrls();
+  $$('#queueList img[data-photo-src]').forEach(loadQueuePhoto);
 
   $('#resultInfo').textContent = state.results.length ? `всего: ${state.results.length}` : '';
   $('#resultList').innerHTML = state.results.length
@@ -1030,6 +1130,10 @@ document.addEventListener('click', async (event) => {
 });
 
 $('#zoomDialog').addEventListener('click', () => $('#zoomDialog').close());
+$('#zoomDialog').addEventListener('close', () => {
+  $('#zoomImg').src = '';
+  releaseUnusedPhotoUrls();
+});
 
 /* клавиатура: 1 — зачёт, 2 — незачёт, ←/→ — переход между работами */
 document.addEventListener('keydown', (event) => {
