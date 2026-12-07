@@ -284,6 +284,94 @@ test('запоздалые успешные ответы организатор�
   assert.equal(tab.$('#resultList').innerHTML, '');
 });
 
+test('выход очищает уже показанные ответ, эталон и условие работы жюри', () => {
+  const tab = openTab(createServer());
+  tab.run(`
+    state.user = { name: 'Судья', role: 'judge' };
+    state.judgeId = 12;
+    state.myChecks = [{ id: 31, answer: 'ОТВЕТ УЧАСТНИКА', correctAnswer: 'ЭТАЛОН', taskCondition: 'УСЛОВИЕ' }];
+    state.pool = [{ key: 'check-31', kind: 'server', id: 31, answer: 'ОТВЕТ УЧАСТНИКА', correctAnswer: 'ЭТАЛОН', taskCondition: 'УСЛОВИЕ', photoUrl: null, status: 'Assigned' }];
+    renderCheck();
+  `);
+  assert.equal(tab.$('#answerText').textContent, 'ОТВЕТ УЧАСТНИКА');
+  assert.equal(tab.$('#refText').textContent, 'ЭТАЛОН');
+  assert.equal(tab.$('#conditionText').textContent, 'Условие: УСЛОВИЕ');
+
+  tab.run('logout()');
+  assert.equal(tab.run('state.pool.length + state.myChecks.length + state.queue.length'), 0);
+  assert.equal(tab.$('#answerText').textContent, '');
+  assert.equal(tab.$('#refText').textContent, '');
+  assert.equal(tab.$('#conditionText').textContent, '');
+  assert.equal(tab.$('#workMeta').textContent, '');
+  assert.equal(tab.$('#photoWrap').innerHTML, '');
+  assert.equal(tab.$('#judgeNotice').innerHTML, '');
+});
+
+test('loadCheck игнорирует список судей из предыдущей сессии', async () => {
+  let finishOldRequest;
+  let judgeRequestCount = 0;
+  const server = createServer();
+  server.fetch = (url) => {
+    if (url === '/api/judges') {
+      judgeRequestCount += 1;
+      if (judgeRequestCount === 1) return new Promise((resolve) => { finishOldRequest = resolve; });
+      return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+    }
+    if (url === '/api/judges/12/checks') return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+    throw new Error(`unexpected ${url}`);
+  };
+  const tab = openTab(server);
+  tab.run("state.user = { name: 'Судья', role: 'judge' }");
+  const oldLoading = tab.run('loadCheck()');
+  tab.run('logout()');
+  tab.run("startSession({ name: 'Судья', role: 'judge' })");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  finishOldRequest({ ok: true, status: 200, json: async () => [
+    { id: 12, name: 'Судья', role: 'Judge', isAvailable: true },
+  ] });
+  await oldLoading;
+
+  assert.equal(tab.run('state.judges.length + state.myChecks.length + state.queue.length + state.pool.length'), 0);
+  assert.equal(tab.run('state.judgeId'), null);
+  assert.equal(tab.$('#answerText').textContent, '');
+  assert.equal(tab.$('#refText').textContent, '');
+});
+
+test('fetchServerWork игнорирует назначение из предыдущей сессии жюри', async () => {
+  let finishOldRequest;
+  let checkRequestCount = 0;
+  const server = createServer();
+  server.fetch = (url) => {
+    if (url === '/api/judges/12/checks') {
+      checkRequestCount += 1;
+      if (checkRequestCount === 1) return new Promise((resolve) => { finishOldRequest = resolve; });
+      return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+    }
+    if (url === '/api/judges') return Promise.resolve({ ok: true, status: 200, json: async () => [
+      { id: 12, name: 'Судья', role: 'Judge', isAvailable: true },
+    ] });
+    throw new Error(`unexpected ${url}`);
+  };
+  const tab = openTab(server);
+  tab.run("state.user = { name: 'Судья', role: 'judge' }; state.judgeId = 12");
+  const oldLoading = tab.run('fetchServerWork()');
+  tab.run('logout()');
+  tab.run("startSession({ name: 'Судья', role: 'judge' })");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  finishOldRequest({ ok: true, status: 200, json: async () => [
+    { id: 31, taskId: 6, answer: 'ЗАПОЗДАЛЫЙ ОТВЕТ', correctAnswer: 'ЗАПОЗДАЛЫЙ ЭТАЛОН', taskCondition: 'УСЛОВИЕ', status: 'Assigned' },
+  ] });
+  await oldLoading;
+
+  assert.equal(checkRequestCount, 2);
+  assert.equal(tab.run('state.myChecks.length + state.queue.length + state.pool.length'), 0);
+  assert.equal(tab.run('state.judgeId'), 12, 'новая сессия сохраняет собственный выбор судьи');
+  assert.equal(tab.$('#answerText').textContent, '');
+  assert.equal(tab.$('#refText').textContent, '');
+});
+
 test('две вкладки: диалог показывает и подтверждает одну и ту же версию фото', async () => {
   const server = createServer();
   const tab1 = openTab(server, 'organizer-test-key');

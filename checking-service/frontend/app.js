@@ -223,6 +223,11 @@ function isCurrentSession(generation, role) {
   return generation === sessionGeneration && state.user?.role === role;
 }
 
+function isCurrentJudgeSession(generation) {
+  return generation === sessionGeneration
+    && (state.user?.role === 'judge' || state.user?.role === 'senior');
+}
+
 function clearOrganizerData() {
   state.judges = [];
   state.queue = [];
@@ -235,6 +240,25 @@ function clearOrganizerData() {
   $('#queueList').replaceChildren();
   $('#resultInfo').textContent = '';
   $('#resultList').replaceChildren();
+}
+
+function clearCheckView() {
+  $('#judgeNotice').replaceChildren();
+  $('#judgeNotice').textContent = '';
+  $('#judgeNotice').hidden = true;
+  $('#workMeta').textContent = '';
+  $('#answerText').textContent = '';
+  $('#refText').textContent = '';
+  $('#conditionText').textContent = '';
+  $('#photoWrap').replaceChildren();
+  $('#pair').hidden = true;
+  $('#decideBar').hidden = true;
+  $('#doneView').hidden = true;
+  $('#doneTitle').textContent = '';
+  $('#doneText').textContent = '';
+  $('#progressBox').hidden = true;
+  $('#counter').textContent = '0 / 0';
+  $('#progressFill').style.width = '0%';
 }
 
 function startSession(user) {
@@ -255,6 +279,7 @@ function logout() {
   sessionStorage.removeItem('verdict.organizerApiKey');
   queuePhotoObserver?.disconnect();
   clearOrganizerData();
+  clearCheckView();
   $('#zoomDialog').close();
   $$('img').forEach((img) => {
     if (/^blob:/i.test(img.src)) img.removeAttribute('src');
@@ -295,6 +320,9 @@ function showView(name) {
    ===================================================================== */
 
 async function loadCheck() {
+  const generation = sessionGeneration;
+  if (!isCurrentJudgeSession(generation)) return;
+  const user = state.user;
   showView('check');
   state.myChecks = [];
   state.queue = [];
@@ -304,25 +332,32 @@ async function loadCheck() {
   renderCheck();
 
   try {
-    state.judges = await api('/judges');
-    const role = state.user.role === 'senior' ? 'SeniorJudge' : 'Judge';
-    const name = state.user.name.trim().toLowerCase();
+    const judges = await api('/judges');
+    if (!isCurrentJudgeSession(generation)) return;
+    state.judges = judges;
+    const role = user.role === 'senior' ? 'SeniorJudge' : 'Judge';
+    const name = user.name.trim().toLowerCase();
     const judge = state.judges.find((j) => j.role === role && j.name.trim().toLowerCase() === name);
     state.judgeId = judge ? judge.id : null;
     state.serverOk = true;
-    if (state.judgeId) await fetchServerWork();
+    if (state.judgeId) await fetchServerWork(generation);
   } catch (error) {
+    if (!isCurrentJudgeSession(generation)) return;
     state.serverOk = false;
     toast('Сервер недоступен: ' + error.message, true);
   }
+  if (!isCurrentJudgeSession(generation)) return;
   renderJudgeNotice();
   renderCheck();
 }
 
 /* Обе роли получают только собственные назначения. */
-async function fetchServerWork() {
-  if (!state.judgeId) return 0;
-  const checks = await api(`/judges/${state.judgeId}/checks`);
+async function fetchServerWork(generation = sessionGeneration) {
+  if (!isCurrentJudgeSession(generation)) return null;
+  const judgeId = state.judgeId;
+  if (!judgeId) return 0;
+  const checks = await api(`/judges/${judgeId}/checks`);
+  if (!isCurrentJudgeSession(generation) || state.judgeId !== judgeId) return null;
   state.myChecks = checks.filter((c) => c.status !== 'Completed' && c.status !== 'Declined');
   state.queue = [];
   // Назначение выполняет backend; свободная очередь доступна организатору.
@@ -560,13 +595,16 @@ async function completeOnServer(item, isCorrect) {
 }
 
 async function advance(from = state.idx) {
+  const generation = sessionGeneration;
+  if (!isCurrentJudgeSession(generation)) return;
   for (let at = from + 1; at < state.pool.length; at += 1) {
     if (!state.decisions[state.pool[at].key]) { go(at); return; }
   }
   // Дошли до конца списка — один раз спрашиваем сервер о новых работах.
   if (state.judgeId) {
     try {
-      const added = await fetchServerWork();
+      const added = await fetchServerWork(generation);
+      if (!isCurrentJudgeSession(generation) || added === null) return;
       if (added) {
         for (let at = from + 1; at < state.pool.length; at += 1) {
           if (!state.decisions[state.pool[at].key]) { go(at); return; }
@@ -574,6 +612,7 @@ async function advance(from = state.idx) {
       }
     } catch { /* остаёмся на месте, жюри увидит текущую работу */ }
   }
+  if (!isCurrentJudgeSession(generation)) return;
   const firstOpen = state.pool.findIndex((item) => !state.decisions[item.key]);
   if (firstOpen >= 0) { go(firstOpen); return; }
   state.finished = true;
@@ -616,8 +655,13 @@ function renderJudgeNotice() {
   if (pick) {
     pick.addEventListener('change', async () => {
       if (!pick.value) return;
+      const generation = sessionGeneration;
+      if (!isCurrentJudgeSession(generation)) return;
       state.judgeId = Number(pick.value);
-      try { await fetchServerWork(); } catch (error) { toast(error.message, true); }
+      try { await fetchServerWork(generation); } catch (error) {
+        if (isCurrentJudgeSession(generation)) toast(error.message, true);
+      }
+      if (!isCurrentJudgeSession(generation)) return;
       restorePosition();
       renderJudgeNotice();
       renderCheck();
@@ -626,18 +670,25 @@ function renderJudgeNotice() {
 }
 
 async function createJudgeForUser() {
-  const role = state.user.role === 'senior' ? 'SeniorJudge' : 'Judge';
+  const generation = sessionGeneration;
+  if (!isCurrentJudgeSession(generation)) return;
+  const user = state.user;
+  const role = user.role === 'senior' ? 'SeniorJudge' : 'Judge';
   try {
-    const judge = await api('/judges', 'POST', { name: state.user.name.trim(), role, isAvailable: true });
-    state.judges = await api('/judges');
+    const judge = await api('/judges', 'POST', { name: user.name.trim(), role, isAvailable: true });
+    if (!isCurrentJudgeSession(generation)) return;
+    const judges = await api('/judges');
+    if (!isCurrentJudgeSession(generation)) return;
+    state.judges = judges;
     state.judgeId = judge.id;
-    await fetchServerWork();
+    await fetchServerWork(generation);
+    if (!isCurrentJudgeSession(generation)) return;
     restorePosition();
     renderJudgeNotice();
     renderCheck();
     toast('Член жюри создан — доступны реальные работы.');
   } catch (error) {
-    toast(error.message, true);
+    if (isCurrentJudgeSession(generation)) toast(error.message, true);
   }
 }
 
