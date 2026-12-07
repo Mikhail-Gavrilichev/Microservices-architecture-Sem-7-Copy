@@ -109,6 +109,11 @@ function openTab(server) {
       setItem: (k, v) => storage.set(k, String(v)),
       removeItem: (k) => storage.delete(k),
     },
+    sessionStorage: {
+      getItem: (k) => (storage.has(`session:${k}`) ? storage.get(`session:${k}`) : null),
+      setItem: (k, v) => storage.set(`session:${k}`, String(v)),
+      removeItem: (k) => storage.delete(`session:${k}`),
+    },
     fetch: (url, options) => server.fetch(url, options),
     FormData: class { append() {} },
     FileReader: class { readAsDataURL(file) { this.result = `data:image/png;base64,${file.name}`; this.onload(); } },

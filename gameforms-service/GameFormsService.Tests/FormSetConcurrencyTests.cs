@@ -17,6 +17,7 @@ public class FormSetConcurrencyTests : IAsyncLifetime
 {
     private static readonly string Server = Environment.GetEnvironmentVariable("TEST_POSTGRES")
         ?? "Host=127.0.0.1;Port=5432;Username=postgres;Password=postgres";
+    private const string TestOrganizerApiKey = "test-organizer-key";
 
     private readonly string database = $"gameforms_test_{Guid.NewGuid():N}";
     private string connection = "";
@@ -33,9 +34,10 @@ public class FormSetConcurrencyTests : IAsyncLifetime
         }
         connection = new NpgsqlConnectionStringBuilder(Server) { Database = database, Pooling = false }.ConnectionString;
         Environment.SetEnvironmentVariable("ConnectionStrings__Default", connection);
-        Environment.SetEnvironmentVariable("OrganizerApiKey", null);
+        Environment.SetEnvironmentVariable("OrganizerApiKey", TestOrganizerApiKey);
         app = new WebApplicationFactory<Program>();
         http = app.CreateClient();
+        http.DefaultRequestHeaders.Add("X-Organizer-Key", TestOrganizerApiKey);
     }
 
     public async Task DisposeAsync()
@@ -188,6 +190,47 @@ public class FormSetConcurrencyTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task GameSummaryIncludesTaskCounts_AndTaskListCanBeScopedToOneGame()
+    {
+        var firstGame = await Post("/api/games", new { name = "Игра A", description = "" });
+        var firstGameId = firstGame.GetProperty("id").GetInt32();
+        var secondGame = await Post("/api/games", new { name = "Игра B", description = "" });
+        var secondGameId = secondGame.GetProperty("id").GetInt32();
+        await Post($"/api/games/{firstGameId}/publish");
+        await Post($"/api/games/{secondGameId}/publish");
+
+        var publishedTask = await Post("/api/tasks", new
+        {
+            gameId = firstGameId, title = "Опубликованная", condition = "Условие", correctAnswer = "42", points = 2
+        });
+        var publishedTaskId = publishedTask.GetProperty("id").GetInt32();
+        await Post($"/api/tasks/{publishedTaskId}/publish");
+        await Post("/api/tasks", new
+        {
+            gameId = firstGameId, title = "Черновик", condition = "Условие", correctAnswer = "43", points = 1
+        });
+        await Post("/api/tasks", new
+        {
+            gameId = secondGameId, title = "Другая игра", condition = "Условие", correctAnswer = "44", points = 1
+        });
+
+        var scoped = await Get($"/api/tasks?gameId={firstGameId}");
+        Assert.Equal(2, scoped.GetArrayLength());
+        Assert.All(scoped.EnumerateArray(), task => Assert.Equal(firstGameId, task.GetProperty("gameId").GetInt32()));
+
+        var summaries = await Get("/api/games");
+        var firstSummary = summaries.EnumerateArray().Single(game => game.GetProperty("id").GetInt32() == firstGameId);
+        Assert.Equal(2, firstSummary.GetProperty("taskCount").GetInt32());
+        Assert.Equal(1, firstSummary.GetProperty("publishedTaskCount").GetInt32());
+
+        var page = await Get("/api/games?page=2&pageSize=1");
+        Assert.Equal(2, page.GetProperty("totalCount").GetInt32());
+        Assert.Equal(3, page.GetProperty("taskCount").GetInt32());
+        Assert.Equal(1, page.GetProperty("publishedTaskCount").GetInt32());
+        Assert.Equal(firstGameId, page.GetProperty("items")[0].GetProperty("id").GetInt32());
+    }
+
+    [Fact]
     public async Task TaskApiRequiresOrganizerKeyWhenConfigured()
     {
         const string organizerKey = "test-organizer-key";
@@ -228,6 +271,12 @@ public class FormSetConcurrencyTests : IAsyncLifetime
         };
         createTask.Headers.Add("X-Organizer-Key", organizerKey);
         Assert.Equal(HttpStatusCode.Created, (await securedHttp.SendAsync(createTask)).StatusCode);
+
+        await using var unconfiguredApp = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["OrganizerApiKey"] = "" })));
+        using var unconfiguredHttp = unconfiguredApp.CreateClient();
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await unconfiguredHttp.GetAsync("/api/tasks")).StatusCode);
     }
 
     private async Task<(string SetStatus, List<(int TaskId, string Status)> Forms)> ReadSet(int setId)

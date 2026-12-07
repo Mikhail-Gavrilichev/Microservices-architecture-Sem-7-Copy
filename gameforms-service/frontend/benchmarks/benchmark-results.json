@@ -1,0 +1,174 @@
+{
+  "recordedAtUtc": "2026-12-07T11:42:59+00:00",
+  "method": "Playwright Chromium; synthetic local JSON API fixture; Content-Length sum for /api responses; render time from navigation start to the full legacy 50-game list or candidate 20-game page, and from selected-game tab click to 20 visible form-set cards; one warm-up trial is discarded.",
+  "fixture": {
+    "games": 50,
+    "gamePageSize": 20,
+    "tasks": 2500,
+    "selectedGameTasks": 50,
+    "formSetsInSelectedGame": 500,
+    "formsPerSet": 5,
+    "formSetsPerPage": 20,
+    "apiLatencyMsPerResponse": 5
+  },
+  "environment": {
+    "python": "3.13.18",
+    "platform": "Linux-6.1.190+-x86_64-with-glibc2.41",
+    "chromium": "153.0.8010.12",
+    "trials": 3,
+    "warmupTrials": 1
+  },
+  "baseline": {
+    "revision": "fe9e7e913dbbf2bff4427e543d18c7966c909be5",
+    "startup": {
+      "medianRenderMs": 233.64,
+      "medianApiResponseBytes": 1322695,
+      "medianApiRequests": 4,
+      "trialRenderMs": [
+        244.58,
+        213.61,
+        233.64
+      ],
+      "trialApiResponseBytes": [
+        1322695,
+        1322695,
+        1322695
+      ]
+    },
+    "openSelectedGameSets": {
+      "medianRenderMs": 90.45,
+      "medianApiResponseBytes": 0,
+      "medianApiRequests": 0,
+      "trialRenderMs": [
+        90.45,
+        104.72,
+        70.81
+      ],
+      "trialApiResponseBytes": [
+        0,
+        0,
+        0
+      ]
+    },
+    "throughSelectedGameSets": {
+      "medianRenderMs": 318.34,
+      "medianApiResponseBytes": 1322695,
+      "medianApiRequests": 4,
+      "trialRenderMs": [
+        335.04,
+        318.34,
+        304.45
+      ],
+      "trialApiResponseBytes": [
+        1322695,
+        1322695,
+        1322695
+      ]
+    },
+    "startupTaskRoutesByTrial": [
+      [
+        "/api/tasks"
+      ],
+      [
+        "/api/tasks"
+      ],
+      [
+        "/api/tasks"
+      ]
+    ],
+    "selectedGameTaskRoutesByTrial": [
+      [],
+      [],
+      []
+    ],
+    "taskRoutesByTrial": [
+      [
+        "/api/tasks"
+      ],
+      [
+        "/api/tasks"
+      ],
+      [
+        "/api/tasks"
+      ]
+    ]
+  },
+  "candidate": {
+    "revision": "fe9e7e913dbbf2bff4427e543d18c7966c909be5 (worktree)",
+    "startup": {
+      "medianRenderMs": 99.11,
+      "medianApiResponseBytes": 21049,
+      "medianApiRequests": 3,
+      "trialRenderMs": [
+        99.11,
+        98.71,
+        108.35
+      ],
+      "trialApiResponseBytes": [
+        21049,
+        21049,
+        21049
+      ]
+    },
+    "openSelectedGameSets": {
+      "medianRenderMs": 103.45,
+      "medianApiResponseBytes": 25929,
+      "medianApiRequests": 1,
+      "trialRenderMs": [
+        89.76,
+        103.45,
+        116.24
+      ],
+      "trialApiResponseBytes": [
+        25929,
+        25929,
+        25929
+      ]
+    },
+    "throughSelectedGameSets": {
+      "medianRenderMs": 202.15,
+      "medianApiResponseBytes": 46978,
+      "medianApiRequests": 4,
+      "trialRenderMs": [
+        188.87,
+        202.15,
+        224.59
+      ],
+      "trialApiResponseBytes": [
+        46978,
+        46978,
+        46978
+      ]
+    },
+    "startupTaskRoutesByTrial": [
+      [],
+      [],
+      []
+    ],
+    "selectedGameTaskRoutesByTrial": [
+      [
+        "/api/tasks?gameId=50"
+      ],
+      [
+        "/api/tasks?gameId=50"
+      ],
+      [
+        "/api/tasks?gameId=50"
+      ]
+    ],
+    "taskRoutesByTrial": [
+      [
+        "/api/tasks?gameId=50"
+      ],
+      [
+        "/api/tasks?gameId=50"
+      ],
+      [
+        "/api/tasks?gameId=50"
+      ]
+    ]
+  },
+  "note": "Synthetic browser benchmark only; it excludes PostgreSQL, real API/network latency, and production hardware. API response bytes are uncompressed JSON body sizes as served by the fixture.",
+  "startupApiBytesReductionPercent": 98.41,
+  "throughSelectedGameSetsApiBytesReductionPercent": 96.45
+}

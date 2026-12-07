@@ -41,7 +41,7 @@ docker compose up --build
 * **Swagger:** http://localhost:8081/swagger (также http://localhost:8080/swagger)
 * **Проверка backend:** http://localhost:8080/api/health
 
-В Compose опубликованные порты привязаны к `127.0.0.1`; внутренний трафик между контейнерами и адреса Nginx не менялись. При заданном `ORGANIZER_API_KEY` маршруты `/api/tasks` требуют `X-Organizer-Key`; интерфейс запросит ключ при первом ответе `401`. Пустой ключ оставляет прежнее поведение только для локального demo-режима.
+В Compose опубликованные порты привязаны к `127.0.0.1`; внутренний трафик между контейнерами и адреса Nginx не менялись. Все маршруты `/api/tasks` всегда требуют `X-Organizer-Key`; при неправильном/отсутствующем ключе ответ `401`, при ненастроенном `ORGANIZER_API_KEY` — `503` (fail closed). Перед запуском задайте длинный случайный ключ в `.env`; интерфейс запросит его при первом `401` и хранит в `sessionStorage` текущей вкладки. Ключ должен совпадать с настройкой «Вердикта», который использует его при получении условия, эталона и стоимости задачи.
 
 При первом запуске backend автоматически применяет включённую EF Core-миграцию. Compose ожидает успешного healthcheck PostgreSQL до старта backend; в этом демо запускается **один** экземпляр backend. PostgreSQL хранит данные в именованном volume `gameforms_postgres_data` между перезапусками. Чтобы удалить данные: `docker compose down -v`. Чтобы остановить без удаления данных: `docker compose down`.
 
@@ -62,18 +62,20 @@ docker compose up --build
 
 Все запросы с телом используют `Content-Type: application/json`. Статусы в JSON — строки (`Draft`, `Published`, `Created`, `Prepared`, `Printed`, `Issued`). При ошибках бизнес-логики возвращается `{ "error": "..." }` и код `400`, `404` или `409`; ошибки валидации ASP.NET Core возвращает в стандартном формате `ValidationProblemDetails` с кодом `400`.
 
+Начальный `refresh()` загружает только страницу из 20 игр (`/api/games?page=1&pageSize=20`) с общими aggregate counts и не скачивает полный `/api/tasks`; полный справочник игр подгружается только при открытии селектора. В разделе «Игры» есть постраничная навигация; старый непостраничный `GET /api/games` сохранён для совместимых клиентов. Полные задачи загружаются при открытии раздела задач или комплектов; по умолчанию фильтр задач и экран комплектов запрашивают выбранную игру через `?gameId=...`. Выбор «Все игры» в разделе задач намеренно запрашивает весь список. Комплекты остаются постраничными (`pageSize=20`). Для повторяемого synthetic browser benchmark см. `frontend/benchmarks/README.md` и сохранённый JSON-отчёт.
+
 | Метод | Путь | Назначение |
 |---|---|---|
-| POST / GET | `/api/games` | Создание / список игр |
+| POST / GET | `/api/games` | Создание / список игр; `GET ?page=1&pageSize=20` возвращает страницу и aggregate counts, без параметров сохранён полный legacy-ответ |
 | GET | `/api/games/{id}` | Игра |
 | PUT | `/api/games/{id}/rules` | `{ "value": "..." }` |
 | PUT | `/api/games/{id}/form-rules` | `{ "value": "..." }` |
 | POST | `/api/games/{id}/publish` | Публикация игры |
-| POST / GET | `/api/tasks` | Создание / список задач (`?gameId=1`); при заданном `ORGANIZER_API_KEY` требуется `X-Organizer-Key` |
-| GET / PUT | `/api/tasks/{id}` | Задача / изменение названия, условия, баллов |
-| PUT | `/api/tasks/{id}/answer` | `{ "value": "..." }` |
-| POST | `/api/tasks/{id}/publish` | Публикация задачи |
-| POST | `/api/tasks/{id}/unpublish` | Снятие публикации, пока нет назначений |
+| POST / GET | `/api/tasks` | Создание / список задач (`?gameId=1`); всегда требует `X-Organizer-Key` |
+| GET / PUT | `/api/tasks/{id}` | Задача / изменение названия, условия, баллов; всегда требует ключ |
+| PUT | `/api/tasks/{id}/answer` | `{ "value": "..." }`; всегда требует ключ |
+| POST | `/api/tasks/{id}/publish` | Публикация задачи; всегда требует ключ |
+| POST | `/api/tasks/{id}/unpublish` | Снятие публикации, пока нет назначений; всегда требует ключ |
 | POST | `/api/formsets/generate` | `{ "gameId": 1, "teamIds": ["team-01", "team-02"] }` |
 | GET | `/api/formsets`, `/api/formsets/{id}` | Список / набор с формами; для страницы: `?gameId=1&page=1&pageSize=20` (без параметров пагинации сохраняется прежний формат ответа) |
 | POST | `/api/formsets/{id}/prepare`, `/print`, `/issue` | Переходы статуса набора |
@@ -89,8 +91,8 @@ curl -X POST http://localhost:8080/api/games -H 'Content-Type: application/json'
 curl -X PUT http://localhost:8080/api/games/1/rules -H 'Content-Type: application/json' -d '{"value":"На ответ 2 минуты"}'
 curl -X PUT http://localhost:8080/api/games/1/form-rules -H 'Content-Type: application/json' -d '{"value":"Пишите разборчиво"}'
 curl -X POST http://localhost:8080/api/games/1/publish
-curl -X POST http://localhost:8080/api/tasks -H 'Content-Type: application/json' -d '{"gameId":1,"title":"Столица Франции","condition":"Назовите столицу Франции","correctAnswer":"Париж","points":1}'
-curl -X POST http://localhost:8080/api/tasks/1/publish
+curl -X POST http://localhost:8080/api/tasks -H 'Content-Type: application/json' -H "X-Organizer-Key: $ORGANIZER_API_KEY" -d '{"gameId":1,"title":"Столица Франции","condition":"Назовите столицу Франции","correctAnswer":"Париж","points":1}'
+curl -X POST http://localhost:8080/api/tasks/1/publish -H "X-Organizer-Key: $ORGANIZER_API_KEY"
 curl -X POST http://localhost:8080/api/formsets/generate -H 'Content-Type: application/json' -d '{"gameId":1,"teamIds":["team-01","team-02"]}'
 curl -X POST http://localhost:8080/api/forms -H 'Content-Type: application/json' -d '{"formSetId":1,"taskId":1}'
 curl -X POST http://localhost:8080/api/formsets/1/prepare

@@ -1,5 +1,6 @@
 using CheckingService.Data;
 using CheckingService.Models;
+using CheckingService.Security;
 using CheckingService.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -8,6 +9,7 @@ namespace CheckingService.Controllers;
 
 [ApiController]
 [Route("api/checks")]
+[RequireOrganizerKey]
 public class ChecksController(AppDbContext db, CheckingWorkflow workflow) : ControllerBase
 {
     private async Task<IActionResult> ViewCheck(int id)

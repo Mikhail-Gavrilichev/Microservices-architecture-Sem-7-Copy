@@ -19,6 +19,7 @@ public sealed class TestApp : IAsyncDisposable
     private static readonly string Server = Environment.GetEnvironmentVariable("TEST_POSTGRES")
         ?? "Host=127.0.0.1;Port=5432;Username=postgres;Password=postgres";
     public const string StoppedGameForms = "http://127.0.0.1:9";
+    public const string TestOrganizerApiKey = "test-organizer-key";
 
     private readonly string database = $"checking_test_{Guid.NewGuid():N}";
     private readonly string contentRoot = Path.Combine(Path.GetTempPath(), "checking-test-" + Guid.NewGuid().ToString("N"));
@@ -45,7 +46,8 @@ public sealed class TestApp : IAsyncDisposable
     public AppDbContext Db() => new(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(ConnectionString).Options);
 
     /// <summary>Запускает процесс API (миграции, фоновые службы) поверх уже существующей базы.</summary>
-    public HttpClient Start(int recoveryIntervalSeconds = 3600, string? gameFormsUrl = null, string? organizerApiKey = null)
+    public HttpClient Start(int recoveryIntervalSeconds = 3600, string? gameFormsUrl = null,
+        string? organizerApiKey = TestOrganizerApiKey)
     {
         Environment.SetEnvironmentVariable("ConnectionStrings__Default", ConnectionString);
         Environment.SetEnvironmentVariable("GameFormsUrl", gameFormsUrl ?? StoppedGameForms);
@@ -55,7 +57,10 @@ public sealed class TestApp : IAsyncDisposable
         try
         {
             factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.UseContentRoot(contentRoot));
-            return factory.CreateClient();
+            var client = factory.CreateClient();
+            if (!string.IsNullOrWhiteSpace(organizerApiKey))
+                client.DefaultRequestHeaders.Add("X-Organizer-Key", organizerApiKey);
+            return client;
         }
         finally
         {
@@ -65,6 +70,7 @@ public sealed class TestApp : IAsyncDisposable
     }
 
     public IServiceProvider Services => factory!.Services;
+    public HttpClient CreateAnonymousClient() => factory!.CreateClient();
 
     /// <summary>Имитирует остановку процесса: хост и его фоновые службы завершаются, база остаётся.</summary>
     public async Task Stop()

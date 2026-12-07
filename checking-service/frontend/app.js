@@ -76,13 +76,31 @@ const writeLS = (key, value) => {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* приватный режим */ }
 };
 
-async function api(path, method = 'GET', body) {
+let organizerApiKey = sessionStorage.getItem('verdict.organizerApiKey') || '';
+let organizerKeyPrompt = null;
+
+async function api(path, method = 'GET', body, retriedAuth = false) {
   const isForm = body instanceof FormData;
+  const headers = isForm || body === undefined ? {} : { 'Content-Type': 'application/json' };
+  if (organizerApiKey) headers['X-Organizer-Key'] = organizerApiKey;
   const response = await fetch('/api' + path, {
-    method,
-    headers: isForm || body === undefined ? {} : { 'Content-Type': 'application/json' },
+    method, headers,
     body: isForm ? body : body === undefined ? undefined : JSON.stringify(body),
   });
+  if (response.status === 401 && !retriedAuth) {
+    if (!organizerKeyPrompt) organizerKeyPrompt = Promise.resolve(window.prompt('Введите ключ организатора для доступа к операциям жюри.'));
+    const key = organizerApiKey || await organizerKeyPrompt;
+    organizerKeyPrompt = null;
+    if (key) {
+      organizerApiKey = key;
+      sessionStorage.setItem('verdict.organizerApiKey', key);
+      return api(path, method, body, true);
+    }
+  }
+  if (response.status === 401 && retriedAuth) {
+    organizerApiKey = '';
+    sessionStorage.removeItem('verdict.organizerApiKey');
+  }
   let data = null;
   try { data = await response.json(); } catch { data = null; }
   if (!response.ok) {

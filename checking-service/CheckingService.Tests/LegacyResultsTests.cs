@@ -75,7 +75,9 @@ public class LegacyResultsTests
         await using var app = await TestApp.CreateDatabase();
         var legacy = await AddResult(app, isCorrect: true, points: 1, pointsCaptured: false, formId: 250);
         const string organizerKey = "test-organizer-key";
-        var http = app.Start(organizerApiKey: organizerKey);
+        using var authorized = app.Start(organizerApiKey: organizerKey);
+        Assert.NotNull(authorized.BaseAddress);
+        using var http = app.CreateAnonymousClient();
         var before = await Snapshot(app);
 
         var participantCall = await http.PostAsJsonAsync("/api/results/legacy-points", new { taskId = LegacyTask, points = 9 });
@@ -95,9 +97,9 @@ public class LegacyResultsTests
             Content = JsonContent.Create(new { taskId = LegacyTask, points = 9 })
         };
         organizerRequest.Headers.Add("X-Organizer-Key", organizerKey);
-        var authorized = await http.SendAsync(organizerRequest);
-        Assert.Equal(HttpStatusCode.OK, authorized.StatusCode);
-        var response = await authorized.Content.ReadFromJsonAsync<JsonElement>();
+        var authorizedResponse = await http.SendAsync(organizerRequest);
+        Assert.Equal(HttpStatusCode.OK, authorizedResponse.StatusCode);
+        var response = await authorizedResponse.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(1, response.GetProperty("repaired").GetInt32());
         var points = await PointsById(app);
         Assert.Equal(9, points[legacy.Id]);

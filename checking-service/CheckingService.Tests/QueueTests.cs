@@ -189,6 +189,7 @@ public class AssignmentPolicyTests
         Environment.SetEnvironmentVariable("ConnectionStrings__Default", app.ConnectionString);
         Environment.SetEnvironmentVariable("GameFormsUrl", TestApp.StoppedGameForms);
         Environment.SetEnvironmentVariable("QueueRecoveryIntervalSeconds", "1");
+        Environment.SetEnvironmentVariable("OrganizerApiKey", TestApp.TestOrganizerApiKey);
         await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
             b.ConfigureLogging(l => l.AddProvider(new CapturingLoggerProvider(logs)));
@@ -196,6 +197,7 @@ public class AssignmentPolicyTests
                 new FaultOnceDispatcher(new CheckDispatcher(sp.GetRequiredService<AppDbContext>()), failNext)));
         });
         var http = factory.CreateClient();
+        http.DefaultRequestHeaders.Add("X-Organizer-Key", TestApp.TestOrganizerApiKey);
 
         failNext.Fail = true;
         var createJudge = await http.PostAsJsonAsync("/api/judges", new { name = "Борис", role = "Judge", isAvailable = true });
