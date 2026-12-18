@@ -1,0 +1,18 @@
+Aggregate  (cost=128.25..128.26 rows=1 width=4) (actual time=0.861..0.862 rows=1 loops=1)
+  Buffers: shared hit=97
+  ->  Seq Scan on "Submissions" s  (cost=0.00..122.00 rows=2500 width=0) (actual time=0.007..0.632 rows=2500 loops=1)
+        Buffers: shared hit=97
+Planning:
+  Buffers: shared hit=66
+Planning Time: 2.692 ms
+Execution Time: 0.905 ms
+
+
+Limit  (cost=0.28..1.67 rows=20 width=297) (actual time=0.021..0.028 rows=20 loops=1)
+  Buffers: shared hit=4
+  ->  Index Scan Backward using "PK_Submissions" on "Submissions" s  (cost=0.28..173.78 rows=2500 width=297) (actual time=0.019..0.025 rows=20 loops=1)
+        Buffers: shared hit=4
+Planning:
+  Buffers: shared hit=116
+Planning Time: 2.103 ms
+Execution Time: 0.065 ms

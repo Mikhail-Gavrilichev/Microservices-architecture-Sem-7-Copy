@@ -1,4 +1,5 @@
 using CheckingService.Data;
+using CheckingService.Security;
 using CheckingService.Models;
 using CheckingService.Services;
 using Microsoft.AspNetCore.Mvc;
@@ -8,19 +9,29 @@ namespace CheckingService.Controllers;
 
 [ApiController]
 [Route("api/submissions")]
+[RequireTeam]
 public class SubmissionsController(AppDbContext db, CheckingWorkflow workflow) : ControllerBase
 {
     [HttpPost]
-    public async Task<IActionResult> Create(SubmitRequest request)
+    public async Task<IActionResult> Create(SubmitRequest request, CancellationToken cancellationToken)
     {
-        var submission = await workflow.Submit(request);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(HttpContext.RequestServices
+            .GetRequiredService<IConfiguration>().GetValue<double>("GameFormsTimeoutSeconds", 5)));
+        Submission submission;
+        try { submission = await workflow.Submit(request, budget.Token); }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        { throw new BusinessException(502, "Истёк бюджет приёма работы при обращении к сервису форм."); }
         return CreatedAtAction(nameof(Get), new { id = submission.Id }, CheckingWorkflow.SubmissionView(submission));
     }
 
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] int? page, [FromQuery] int? pageSize)
     {
-        var query = db.Submissions.AsNoTracking().OrderByDescending(s => s.Id);
+        var team = HttpContext.Items[RequireTeamAttribute.TeamContextKey] as string;
+        var visible = db.Submissions.AsNoTracking().AsQueryable();
+        if (team != null) visible = visible.Where(s => s.TeamId == team);
+        var query = visible.OrderByDescending(s => s.Id);
         if (!page.HasValue && !pageSize.HasValue)
         {
             var list = await query.ToListAsync();
@@ -29,8 +40,12 @@ public class SubmissionsController(AppDbContext db, CheckingWorkflow workflow) :
 
         var currentPage = Math.Max(1, page ?? 1);
         var currentPageSize = Math.Clamp(pageSize ?? 50, 1, 100);
-        var totalCount = await db.Submissions.CountAsync();
-        var items = await query.Skip((currentPage - 1) * currentPageSize).Take(currentPageSize).ToListAsync();
+        var totalCount = await visible.CountAsync();
+        var offset = ((long)currentPage - 1) * currentPageSize;
+        // Pages past the end return an empty list with the requested page metadata.
+        var items = offset >= totalCount || offset > int.MaxValue
+            ? await query.Where(_ => false).ToListAsync()
+            : await query.Skip((int)offset).Take(currentPageSize).ToListAsync();
         return Ok(new
         {
             Items = items.Select(CheckingWorkflow.SubmissionView),
@@ -72,8 +87,14 @@ public class SubmissionsController(AppDbContext db, CheckingWorkflow workflow) :
 
 [ApiController]
 [Route("api/catalog")]
+[RequireTeam]
 public class CatalogController(CheckingWorkflow workflow) : ControllerBase
 {
     [HttpGet("forms")]
-    public async Task<IActionResult> Forms() => Ok(await workflow.IssuedForms());
+    public async Task<IActionResult> Forms(CancellationToken cancellationToken)
+    {
+        var forms = await workflow.IssuedForms(cancellationToken: cancellationToken);
+        var team = HttpContext.Items[RequireTeamAttribute.TeamContextKey] as string;
+        return Ok(team == null ? forms : forms.Where(f => f.TeamId == team));
+    }
 }

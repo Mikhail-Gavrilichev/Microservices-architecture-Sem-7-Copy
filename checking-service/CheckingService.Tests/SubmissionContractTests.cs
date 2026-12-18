@@ -11,7 +11,7 @@ using Xunit;
 namespace CheckingService.Tests;
 
 // Интеграционный тест контракта: POST /api/submissions реально обращается к сервису «Листок»
-// (отдельный процесс GameFormsService на PostgreSQL), принимает выданную форму и отклоняет повторный FormId.
+// (отдельный процесс GameFormsService на PostgreSQL), принимает выданную форму и возвращает квитанцию при повторе FormId.
 public class SubmissionContractTests
 {
     private static readonly string Server = Environment.GetEnvironmentVariable("TEST_POSTGRES")
@@ -90,7 +90,7 @@ public class SubmissionContractTests
     }
 
     [Fact]
-    public async Task Submit_CallsGameForms_AcceptsIssuedForm_RejectsDuplicateFormId()
+    public async Task Submit_CallsGameForms_AcceptsIssuedForm_ReplaysReceipt()
     {
         var gfDatabase = $"gameforms_contract_{Guid.NewGuid():N}";
         var gfConnection = await CreateDatabase(gfDatabase);
@@ -131,9 +131,14 @@ public class SubmissionContractTests
             Assert.Equal(formId, body.GetProperty("formId").GetInt32());
             Assert.Equal("team-1", body.GetProperty("teamId").GetString());
 
-            // Повторный FormId отклоняется.
+            // Повтор после потери ответа возвращает ту же запись без обращения к поставщику.
             var duplicate = await http.PostAsJsonAsync("/api/submissions", payload);
-            Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+            Assert.Equal(HttpStatusCode.Created, duplicate.StatusCode);
+            var replay = await duplicate.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(body.GetProperty("id").GetInt32(), replay.GetProperty("id").GetInt32());
+            var incompatible = await http.PostAsJsonAsync("/api/submissions",
+                new { teamId = "team-1", gameId, formId, taskId, answer = "другой ответ" });
+            Assert.Equal(HttpStatusCode.Conflict, incompatible.StatusCode);
 
             // В БД «Вердикта» сохранена ровно одна запись со снимком задачи из «Листка».
             await using var db = app.Db();

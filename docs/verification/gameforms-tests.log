@@ -1,0 +1,10 @@
+  GameFormsService -> /home/user/repo/gameforms-service/GameFormsService/bin/Debug/net8.0/GameFormsService.dll
+  GameFormsService.Tests -> /home/user/repo/gameforms-service/GameFormsService.Tests/bin/Debug/net8.0/GameFormsService.Tests.dll
+Test run for /home/user/repo/gameforms-service/GameFormsService.Tests/bin/Debug/net8.0/GameFormsService.Tests.dll (.NETCoreApp,Version=v8.0)
+VSTest version 17.11.2 (x64)
+
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:    20, Skipped:     0, Total:    20, Duration: 1 m 5 s - GameFormsService.Tests.dll (net8.0)
+VSTEST_ARTIFACTS_DIRECTORY environment variable was not found, falling back to a user-private temporary directory. This is most likely caused by an outdated Microsoft.NET.Test.Sdk package reference in the test project.

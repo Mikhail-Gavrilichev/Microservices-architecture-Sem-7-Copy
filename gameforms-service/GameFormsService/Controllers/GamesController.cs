@@ -43,7 +43,11 @@ public class GamesController(AppDbContext db, WorkflowService workflow) : Contro
         var taskCount = await db.Tasks.CountAsync();
         var publishedTaskCount = await db.Tasks.CountAsync(task =>
             task.Status == GameFormsService.Models.TaskStatus.Published);
-        var items = await summaries.Skip((currentPage - 1) * currentPageSize).Take(currentPageSize).ToListAsync();
+        var offset = ((long)currentPage - 1) * currentPageSize;
+        // Pages past the end return an empty list with the requested page metadata.
+        var items = offset >= totalCount || offset > int.MaxValue
+            ? await summaries.Where(_ => false).ToListAsync()
+            : await summaries.Skip((int)offset).Take(currentPageSize).ToListAsync();
         return Ok(new
         {
             Items = items,

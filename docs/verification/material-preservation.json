@@ -1,0 +1,55 @@
+{
+  "pdf_sha256": "8c40c7d818bde4665155c05aad057c8050e684bc45dfe93e950f4ad21f422750",
+  "pages": 153,
+  "empty_text_pages": [],
+  "extracted_characters": 287085,
+  "all_page_texts_preserved_verbatim": true,
+  "replacement_characters": 0,
+  "image_sha256": "f1e6a8a8cec2bb912eecbf0459865616557ff306080ddcfa6869831b20cb42e1",
+  "image_size": [
+    8104,
+    8192
+  ],
+  "pixel_exact_tiles": [
+    {
+      "file": "docs/flow/flow-1-1.png",
+      "box": [
+        0,
+        0,
+        4132,
+        4176
+      ],
+      "bytes": 177499
+    },
+    {
+      "file": "docs/flow/flow-1-2.png",
+      "box": [
+        3972,
+        0,
+        8104,
+        4176
+      ],
+      "bytes": 487273
+    },
+    {
+      "file": "docs/flow/flow-2-1.png",
+      "box": [
+        0,
+        4016,
+        4132,
+        8192
+      ],
+      "bytes": 391410
+    },
+    {
+      "file": "docs/flow/flow-2-2.png",
+      "box": [
+        3972,
+        4016,
+        8104,
+        8192
+      ],
+      "bytes": 454010
+    }
+  ]
+}

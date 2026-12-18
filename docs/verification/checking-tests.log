@@ -1,0 +1,10 @@
+  CheckingService -> /home/user/repo/checking-service/CheckingService/bin/Debug/net8.0/CheckingService.dll
+  CheckingService.Tests -> /home/user/repo/checking-service/CheckingService.Tests/bin/Debug/net8.0/CheckingService.Tests.dll
+Test run for /home/user/repo/checking-service/CheckingService.Tests/bin/Debug/net8.0/CheckingService.Tests.dll (.NETCoreApp,Version=v8.0)
+VSTest version 17.11.2 (x64)
+
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:    42, Skipped:     0, Total:    42, Duration: 1 m 12 s - CheckingService.Tests.dll (net8.0)
+VSTEST_ARTIFACTS_DIRECTORY environment variable was not found, falling back to a user-private temporary directory. This is most likely caused by an outdated Microsoft.NET.Test.Sdk package reference in the test project.

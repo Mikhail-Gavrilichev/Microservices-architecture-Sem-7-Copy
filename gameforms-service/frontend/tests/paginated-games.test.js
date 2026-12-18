@@ -6,7 +6,8 @@ const vm = require('node:vm');
 
 const frontendDir = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(frontendDir, 'index.html'), 'utf8');
-const source = fs.readFileSync(path.join(frontendDir, 'app.js'), 'utf8');
+const source = Array.from(html.matchAll(/<script src="\/([^"]+\.js)" defer><\/script>/g),
+  match => fs.readFileSync(path.join(frontendDir, match[1]), 'utf8')).join('\n');
 
 function createNode() {
   return {

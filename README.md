@@ -124,7 +124,7 @@ HTTP-порты Compose привязаны к `127.0.0.1`: `8080`/`8081` — с�
 ```bash
 dotnet test gameforms-service/GameFormsService.Tests    # добавление формы и подготовка комплекта при параллельной работе
 dotnet test checking-service/CheckingService.Tests      # версия фото, старые результаты, очередь после сбоя, политика назначения
-node --test checking-service/frontend/tests/            # фото, выход/очистка данных и экранов, поздние ответы
+node --test checking-service/frontend/tests/            # диалог подтверждения фото: две вкладки и перезагрузка
 ```
 
 ## Структура
@@ -137,3 +137,11 @@ node --test checking-service/frontend/tests/            # фото, выход/�
 ```
 
 Подробности по каждому сервису — в их `README.md`.
+
+
+## Исправления повторной проверки PR № 2 (18.12.2026)
+
+- [Отчёт и результаты проверок](docs/REVIEW-REPORT.md).
+- [Режимы Demo/Keys, секреты команд, тайм-аут и масштабирование](docs/DEPLOYMENT-REVIEW.md). До открытия участникам обязательно включить Keys и TLS; выбор роли в браузере не аутентификация.
+- [Полный извлечённый текст инструкций из PDF](docs/prompts/README.md), [задание текущих исправлений и ответы API](docs/prompts/review-instructions.md).
+- [Исходная схема без потери разрешения, разделённая на четыре части](docs/flow/README.md).

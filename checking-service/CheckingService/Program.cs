@@ -10,6 +10,10 @@ var connection = builder.Configuration.GetConnectionString("Default")
 builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connection));
 builder.Services.AddHttpClient<IGameFormsClient, GameFormsClient>(client =>
 {
+    var timeoutSeconds = builder.Configuration.GetValue<double>("GameFormsTimeoutSeconds", 5);
+    if (!double.IsFinite(timeoutSeconds) || timeoutSeconds <= 0 || timeoutSeconds > 60)
+        throw new InvalidOperationException("GameFormsTimeoutSeconds должен быть > 0 и <= 60.");
+    client.Timeout = TimeSpan.FromSeconds(timeoutSeconds);
     client.BaseAddress = new Uri(builder.Configuration["GameFormsUrl"] ?? "http://localhost:8080");
     var organizerApiKey = builder.Configuration["OrganizerApiKey"];
     if (!string.IsNullOrEmpty(organizerApiKey))
@@ -24,10 +28,27 @@ builder.Services.AddControllers().AddJsonOptions(options =>
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
+var teamMode = builder.Configuration["TeamAuthentication:Mode"] ?? "Demo";
+if (teamMode is not ("Demo" or "Keys"))
+    throw new InvalidOperationException("TeamAuthentication:Mode должен быть Demo или Keys.");
+if (teamMode == "Keys")
+{
+    var entries = builder.Configuration.GetSection("TeamAuthentication:Keys").GetChildren().ToArray();
+    if (entries.Length == 0 || entries.Any(e => string.IsNullOrWhiteSpace(e.Value) || e.Value.Length < 32)
+        || entries.Select(e => e.Value).Distinct().Count() != entries.Length)
+        throw new InvalidOperationException("Задайте уникальные секреты команд длиной не менее 32 символов.");
+}
 var app = builder.Build();
+if (teamMode == "Demo")
+    app.Logger.LogWarning("TeamAuthentication:Mode=Demo: участнический API открыт. Только локальная демонстрация, не реальный турнир.");
 app.Use(async (context, next) =>
 {
     try { await next(context); }
+    catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+    {
+        // Client disconnected: do not classify it as an upstream failure or write a response body.
+        context.Response.StatusCode = 499;
+    }
     catch (BusinessException ex)
     {
         context.Response.StatusCode = ex.Code;

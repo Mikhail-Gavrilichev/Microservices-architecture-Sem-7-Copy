@@ -21,6 +21,8 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ConnectionStrings__Default: "Host=db;Port=5432;Database=checking_db;Username=checking_user;Password=${CHECKING_DB_PASSWORD:-checking_dev_password}"
+      TeamAuthentication__Mode: ${TEAM_AUTH_MODE:-Demo}
+      GameFormsTimeoutSeconds: ${GAMEFORMS_TIMEOUT_SECONDS:-5}
       OrganizerApiKey: ${ORGANIZER_API_KEY:-}
     volumes:
       - checking_photos:/app/photos

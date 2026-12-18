@@ -1,0 +1,23 @@
+[
+  {
+    "service": "gameforms-service",
+    "scripts": [
+      "app.js",
+      "views.js",
+      "events.js"
+    ],
+    "pageErrors": [],
+    "status": "passed"
+  },
+  {
+    "service": "checking-service",
+    "scripts": [
+      "app.js",
+      "checking.js",
+      "participants.js",
+      "events.js"
+    ],
+    "pageErrors": [],
+    "status": "passed"
+  }
+]

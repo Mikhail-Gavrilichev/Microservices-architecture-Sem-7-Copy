@@ -1,0 +1,20 @@
+{
+  "isolated_directories": [
+    {
+      "port": 8090,
+      "status": 200,
+      "bytes": 82
+    },
+    {
+      "port": 8092,
+      "status": 404,
+      "bytes": 55
+    }
+  ],
+  "shared_directory_via_symlink": {
+    "port": 8092,
+    "status": 200,
+    "bytes": 82
+  },
+  "note": "Native processes, same DB; symlink simulates shared directory on one host, not a multi-host storage test."
+}

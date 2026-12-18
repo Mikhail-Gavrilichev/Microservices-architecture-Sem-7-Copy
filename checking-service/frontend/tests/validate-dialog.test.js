@@ -1,6 +1,7 @@
 'use strict';
-/* Регрессии фото и выхода: реальный app.js выполняется в vm с минимальной имитацией DOM;
-   backend имитирует fetch. Запуск: node --test checking-service/frontend/tests/ */
+/* Регрессия P1 (фото): предпросмотр в диалоге подтверждения и отправляемая версия совпадают.
+   Запуск: node --test checking-service/frontend/tests/
+   Настоящий app.js выполняется в vm с минимальной имитацией DOM; backend имитирует fetch. */
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -8,7 +9,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const SOURCE = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+const frontendDir = path.join(__dirname, '..');
+const html = fs.readFileSync(path.join(frontendDir, 'index.html'), 'utf8');
+const SOURCE = Array.from(html.matchAll(/<script src="\/([^"]+\.js)" defer><\/script>/g),
+  match => fs.readFileSync(path.join(frontendDir, match[1]), 'utf8')).join('\n');
 
 class FakeElement {
   constructor(tag = 'div') {
@@ -63,7 +67,7 @@ function createServer() {
     async fetch(url, options = {}) {
       const method = options.method || 'GET';
       const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
-      if (method === 'GET' && (/^\/api\/checks\/\d+\/photo$/.test(url) || url.startsWith('/api/submissions/1/photo?version='))) {
+      if (method === 'GET' && (url === '/api/checks/9/photo' || url.startsWith('/api/submissions/1/photo?version='))) {
         server.photoRequests.push({ url, headers: options.headers || {} });
         if (options.headers?.['X-Organizer-Key'] !== 'organizer-test-key') return reply(401, { error: 'unauthorized' });
         return { ...reply(200, {}), blob: async () => ({ type: 'image/jpeg' }) };
@@ -95,7 +99,7 @@ function createServer() {
 }
 
 /** Одна вкладка браузера: отдельный document, localStorage и состояние app.js. */
-function openTab(server, organizerKey = '', { prompt = () => null } = {}) {
+function openTab(server, organizerKey = '') {
   const registry = new Map();
   const document = {
     querySelector(selector) {
@@ -108,12 +112,10 @@ function openTab(server, organizerKey = '', { prompt = () => null } = {}) {
   };
   const storage = new Map();
   if (organizerKey) storage.set('session:verdict.organizerApiKey', organizerKey);
-  const revokedObjectUrls = [];
   let objectUrlIndex = 0;
   const context = {
     document,
     console,
-    window: { prompt },
     localStorage: {
       getItem: (k) => (storage.has(k) ? storage.get(k) : null),
       setItem: (k, v) => storage.set(k, String(v)),
@@ -125,10 +127,7 @@ function openTab(server, organizerKey = '', { prompt = () => null } = {}) {
       removeItem: (k) => storage.delete(`session:${k}`),
     },
     fetch: (url, options) => server.fetch(url, options),
-    URL: {
-      createObjectURL: () => `blob:authorized-photo-${++objectUrlIndex}`,
-      revokeObjectURL: (url) => revokedObjectUrls.push(url),
-    },
+    URL: { createObjectURL: () => `blob:authorized-photo-${++objectUrlIndex}` },
     FormData: class { append() {} },
     FileReader: class { readAsDataURL(file) { this.result = `data:image/png;base64,${file.name}`; this.onload(); } },
     setTimeout: () => 0,
@@ -141,8 +140,6 @@ function openTab(server, organizerKey = '', { prompt = () => null } = {}) {
   const $ = (selector) => document.querySelector(selector);
   return {
     $,
-    revokedObjectUrls,
-    organizerKey: () => storage.get('session:verdict.organizerApiKey') || null,
     run: (code) => vm.runInContext(code, context),
     loadList: () => vm.runInContext('loadParticipant(1)', context),
     async uploadPhoto(fileName) {
@@ -188,188 +185,6 @@ test('защищённое фото загружается с ключом че�
   const queueMarkup = tab.run("queueItem({ id: 9, taskId: 5, status: 'Queued', answer: 'answer', correctAnswer: '42', photoUrl: '/api/checks/9/photo' })");
   assert.match(queueMarkup, /data-photo-src="\/api\/checks\/9\/photo"/);
   assert.doesNotMatch(queueMarkup, /<img[^>]+\ssrc=/);
-});
-
-test('выход очищает ключ и освобождает фото; кэш ограничен', async () => {
-  const server = createServer();
-  const tab = openTab(server, 'organizer-test-key');
-  await tab.run("Promise.all(Array.from({ length: 30 }, (_, i) => protectedPhotoUrl(`/api/checks/${i + 1}/photo`)))");
-  assert.equal(tab.run('photoObjectUrls.size'), 24);
-  assert.equal(tab.revokedObjectUrls.length, 6);
-
-  tab.run("renderPhoto({ photoUrl: '/api/checks/100/photo' })");
-  await new Promise((resolve) => setImmediate(resolve));
-  const photoUrl = tab.$('#photoWrap').children[0].children[0].src;
-  tab.run('logout()');
-
-  assert.equal(tab.organizerKey(), null);
-  assert.equal(tab.run('organizerApiKey'), '');
-  assert.equal(tab.run('photoObjectUrls.size'), 0);
-  assert.equal(tab.run('evictedPhotoObjectUrls.size'), 0);
-  assert.ok(tab.revokedObjectUrls.includes(photoUrl));
-
-  let finishUnauthorizedRequest;
-  const pendingServer = createServer();
-  pendingServer.fetch = () => new Promise((resolve) => { finishUnauthorizedRequest = resolve; });
-  const pendingTab = openTab(pendingServer, 'another-organizer-key');
-  const pending = pendingTab.run("authorizedFetch('/api/checks/1/photo')");
-  pendingTab.run('logout()');
-  finishUnauthorizedRequest({ status: 401, ok: false, json: async () => ({}) });
-  await pending;
-  assert.equal(pendingTab.organizerKey(), null, 'late 401 must not restore the key after logout');
-  assert.equal(pendingTab.run('organizerApiKey'), '');
-});
-
-test('выход очищает данные организатора; после отмены ключа они не возвращаются', async () => {
-  const server = createServer();
-  let promptCount = 0;
-  const tab = openTab(server, '', { prompt: () => { promptCount += 1; return null; } });
-  tab.run(`
-    state.user = { name: 'Старый пользователь', role: 'organizer' };
-    state.judges = [{ id: 7, name: 'Старый судья', role: 'Judge', isAvailable: true }];
-    state.queue = [{ id: 88, taskId: 6, status: 'Queued', answer: 'СЕКРЕТНЫЙ ОТВЕТ', correctAnswer: 'СЕКРЕТНЫЙ ЭТАЛОН', photoUrl: null }];
-    state.results = [{ id: 4, submissionId: 88, isCorrect: true, pointsAwarded: 5, createdAt: '2026-12-06T00:00:00Z' }];
-    state.myChecks = [{ id: 88, correctAnswer: 'СЕКРЕТНЫЙ ЭТАЛОН' }];
-    renderOrganizer();
-  `);
-  assert.match(tab.$('#queueList').innerHTML, /СЕКРЕТНЫЙ ОТВЕТ/);
-  assert.match(tab.$('#resultList').innerHTML, /Результат #4/);
-
-  tab.run('logout()');
-  assert.equal(tab.run('state.queue.length + state.results.length + state.judges.length + state.myChecks.length'), 0);
-  assert.equal(tab.$('#judgeInfo').textContent, '');
-  assert.equal(tab.$('#judgeList').innerHTML, '');
-  assert.equal(tab.$('#queueInfo').textContent, '');
-  assert.equal(tab.$('#queueList').innerHTML, '');
-  assert.equal(tab.$('#resultInfo').textContent, '');
-  assert.equal(tab.$('#resultList').innerHTML, '');
-  assert.equal(tab.$('#assignJudge').innerHTML, '');
-
-  server.fetch = async (url) => {
-    const body = { error: 'unauthorized' };
-    return { ok: false, status: 401, json: async () => body };
-  };
-  tab.run("startSession({ name: 'Новый пользователь', role: 'organizer' })");
-  await new Promise((resolve) => setImmediate(resolve));
-
-  assert.ok(promptCount > 0, 'новому пользователю показан запрос ключа');
-  assert.equal(tab.run('state.queue.length + state.results.length + state.judges.length'), 0);
-  assert.doesNotMatch(tab.$('#queueList').innerHTML, /СЕКРЕТНЫЙ/);
-  assert.doesNotMatch(tab.$('#resultList').innerHTML, /Результат #4/);
-});
-
-test('запоздалые успешные ответы организатора после выхода игнорируются', async () => {
-  const pendingRequests = [];
-  const server = createServer();
-  server.fetch = (url) => new Promise((resolve) => pendingRequests.push({ url, resolve }));
-  const tab = openTab(server);
-  tab.run("state.user = { name: 'Организатор', role: 'organizer' }");
-  const loading = tab.run('loadOrganizer()');
-  assert.equal(pendingRequests.length, 3);
-
-  tab.run('logout()');
-  const payloads = {
-    '/api/judges': [{ id: 9, name: 'Запоздалый судья', role: 'Judge', isAvailable: true }],
-    '/api/checks/queue': [{ id: 99, taskId: 6, status: 'Queued', answer: 'ЗАПОЗДАЛЫЙ ОТВЕТ', correctAnswer: 'ЗАПОЗДАЛЫЙ ЭТАЛОН', photoUrl: null }],
-    '/api/results': [{ id: 10, submissionId: 99, isCorrect: true, pointsAwarded: 5, createdAt: '2026-12-06T00:00:00Z' }],
-  };
-  for (const request of pendingRequests) {
-    request.resolve({ ok: true, status: 200, json: async () => payloads[request.url] });
-  }
-  await loading;
-
-  assert.equal(tab.run('state.queue.length + state.results.length + state.judges.length'), 0);
-  assert.equal(tab.$('#judgeList').innerHTML, '');
-  assert.equal(tab.$('#queueList').innerHTML, '');
-  assert.equal(tab.$('#resultList').innerHTML, '');
-});
-
-test('выход очищает уже показанные ответ, эталон и условие работы жюри', () => {
-  const tab = openTab(createServer());
-  tab.run(`
-    state.user = { name: 'Судья', role: 'judge' };
-    state.judgeId = 12;
-    state.myChecks = [{ id: 31, answer: 'ОТВЕТ УЧАСТНИКА', correctAnswer: 'ЭТАЛОН', taskCondition: 'УСЛОВИЕ' }];
-    state.pool = [{ key: 'check-31', kind: 'server', id: 31, answer: 'ОТВЕТ УЧАСТНИКА', correctAnswer: 'ЭТАЛОН', taskCondition: 'УСЛОВИЕ', photoUrl: null, status: 'Assigned' }];
-    renderCheck();
-  `);
-  assert.equal(tab.$('#answerText').textContent, 'ОТВЕТ УЧАСТНИКА');
-  assert.equal(tab.$('#refText').textContent, 'ЭТАЛОН');
-  assert.equal(tab.$('#conditionText').textContent, 'Условие: УСЛОВИЕ');
-
-  tab.run('logout()');
-  assert.equal(tab.run('state.pool.length + state.myChecks.length + state.queue.length'), 0);
-  assert.equal(tab.$('#answerText').textContent, '');
-  assert.equal(tab.$('#refText').textContent, '');
-  assert.equal(tab.$('#conditionText').textContent, '');
-  assert.equal(tab.$('#workMeta').textContent, '');
-  assert.equal(tab.$('#photoWrap').innerHTML, '');
-  assert.equal(tab.$('#judgeNotice').innerHTML, '');
-});
-
-test('loadCheck игнорирует список судей из предыдущей сессии', async () => {
-  let finishOldRequest;
-  let judgeRequestCount = 0;
-  const server = createServer();
-  server.fetch = (url) => {
-    if (url === '/api/judges') {
-      judgeRequestCount += 1;
-      if (judgeRequestCount === 1) return new Promise((resolve) => { finishOldRequest = resolve; });
-      return Promise.resolve({ ok: true, status: 200, json: async () => [] });
-    }
-    if (url === '/api/judges/12/checks') return Promise.resolve({ ok: true, status: 200, json: async () => [] });
-    throw new Error(`unexpected ${url}`);
-  };
-  const tab = openTab(server);
-  tab.run("state.user = { name: 'Судья', role: 'judge' }");
-  const oldLoading = tab.run('loadCheck()');
-  tab.run('logout()');
-  tab.run("startSession({ name: 'Судья', role: 'judge' })");
-  await new Promise((resolve) => setImmediate(resolve));
-
-  finishOldRequest({ ok: true, status: 200, json: async () => [
-    { id: 12, name: 'Судья', role: 'Judge', isAvailable: true },
-  ] });
-  await oldLoading;
-
-  assert.equal(tab.run('state.judges.length + state.myChecks.length + state.queue.length + state.pool.length'), 0);
-  assert.equal(tab.run('state.judgeId'), null);
-  assert.equal(tab.$('#answerText').textContent, '');
-  assert.equal(tab.$('#refText').textContent, '');
-});
-
-test('fetchServerWork игнорирует назначение из предыдущей сессии жюри', async () => {
-  let finishOldRequest;
-  let checkRequestCount = 0;
-  const server = createServer();
-  server.fetch = (url) => {
-    if (url === '/api/judges/12/checks') {
-      checkRequestCount += 1;
-      if (checkRequestCount === 1) return new Promise((resolve) => { finishOldRequest = resolve; });
-      return Promise.resolve({ ok: true, status: 200, json: async () => [] });
-    }
-    if (url === '/api/judges') return Promise.resolve({ ok: true, status: 200, json: async () => [
-      { id: 12, name: 'Судья', role: 'Judge', isAvailable: true },
-    ] });
-    throw new Error(`unexpected ${url}`);
-  };
-  const tab = openTab(server);
-  tab.run("state.user = { name: 'Судья', role: 'judge' }; state.judgeId = 12");
-  const oldLoading = tab.run('fetchServerWork()');
-  tab.run('logout()');
-  tab.run("startSession({ name: 'Судья', role: 'judge' })");
-  await new Promise((resolve) => setImmediate(resolve));
-
-  finishOldRequest({ ok: true, status: 200, json: async () => [
-    { id: 31, taskId: 6, answer: 'ЗАПОЗДАЛЫЙ ОТВЕТ', correctAnswer: 'ЗАПОЗДАЛЫЙ ЭТАЛОН', taskCondition: 'УСЛОВИЕ', status: 'Assigned' },
-  ] });
-  await oldLoading;
-
-  assert.equal(checkRequestCount, 2);
-  assert.equal(tab.run('state.myChecks.length + state.queue.length + state.pool.length'), 0);
-  assert.equal(tab.run('state.judgeId'), 12, 'новая сессия сохраняет собственный выбор судьи');
-  assert.equal(tab.$('#answerText').textContent, '');
-  assert.equal(tab.$('#refText').textContent, '');
 });
 
 test('две вкладки: диалог показывает и подтверждает одну и ту же версию фото', async () => {

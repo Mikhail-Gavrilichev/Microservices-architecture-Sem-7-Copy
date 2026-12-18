@@ -1,0 +1,64 @@
+Aggregate  (cost=1.62..1.64 rows=1 width=4) (actual time=0.021..0.021 rows=1 loops=1)
+  Buffers: shared hit=1
+  ->  Seq Scan on "Games" g  (cost=0.00..1.50 rows=50 width=0) (actual time=0.007..0.011 rows=50 loops=1)
+        Buffers: shared hit=1
+Planning:
+  Buffers: shared hit=53
+Planning Time: 1.661 ms
+Execution Time: 0.082 ms
+
+
+Aggregate  (cost=1.75..1.76 rows=1 width=4) (actual time=0.026..0.027 rows=1 loops=1)
+  Buffers: shared hit=1
+  ->  Seq Scan on "Games" g  (cost=0.00..1.62 rows=50 width=0) (actual time=0.011..0.019 rows=50 loops=1)
+        Filter: (("Status")::text = 'Published'::text)
+        Buffers: shared hit=1
+Planning:
+  Buffers: shared hit=63
+Planning Time: 0.971 ms
+Execution Time: 0.066 ms
+
+
+Aggregate  (cost=118.25..118.26 rows=1 width=4) (actual time=0.677..0.677 rows=1 loops=1)
+  Buffers: shared hit=87
+  ->  Seq Scan on "Tasks" t  (cost=0.00..112.00 rows=2500 width=0) (actual time=0.043..0.560 rows=2500 loops=1)
+        Buffers: shared hit=87
+Planning:
+  Buffers: shared hit=74
+Planning Time: 1.945 ms
+Execution Time: 0.727 ms
+
+
+Aggregate  (cost=124.50..124.51 rows=1 width=4) (actual time=0.522..0.522 rows=1 loops=1)
+  Buffers: shared hit=87
+  ->  Seq Scan on "Tasks" t  (cost=0.00..118.25 rows=2500 width=0) (actual time=0.008..0.411 rows=2500 loops=1)
+        Filter: (("Status")::text = 'Published'::text)
+        Buffers: shared hit=87
+Planning:
+  Buffers: shared hit=76
+Planning Time: 0.823 ms
+Execution Time: 0.553 ms
+
+
+Limit  (cost=0.14..419.44 rows=20 width=40) (actual time=0.201..0.714 rows=20 loops=1)
+  Buffers: shared hit=192
+  ->  Index Scan Backward using "PK_Games" on "Games" g  (cost=0.14..1048.39 rows=50 width=40) (actual time=0.200..0.710 rows=20 loops=1)
+        Buffers: shared hit=192
+        SubPlan 1
+          ->  Aggregate  (cost=10.28..10.29 rows=1 width=4) (actual time=0.021..0.021 rows=1 loops=20)
+                Buffers: shared hit=95
+                ->  Index Only Scan using "IX_Tasks_GameId" on "Tasks" t  (cost=0.28..10.15 rows=50 width=0) (actual time=0.010..0.018 rows=50 loops=20)
+                      Index Cond: ("GameId" = g."Id")
+                      Heap Fetches: 1000
+                      Buffers: shared hit=95
+        SubPlan 2
+          ->  Aggregate  (cost=10.40..10.42 rows=1 width=4) (actual time=0.013..0.013 rows=1 loops=20)
+                Buffers: shared hit=95
+                ->  Index Scan using "IX_Tasks_GameId" on "Tasks" t0  (cost=0.28..10.28 rows=50 width=0) (actual time=0.002..0.010 rows=50 loops=20)
+                      Index Cond: ("GameId" = g."Id")
+                      Filter: (("Status")::text = 'Published'::text)
+                      Buffers: shared hit=95
+Planning:
+  Buffers: shared hit=125
+Planning Time: 1.415 ms
+Execution Time: 0.782 ms

@@ -28,7 +28,11 @@ public class FormSetsController(AppDbContext db, WorkflowService workflow) : Con
         var currentPage = Math.Max(1, page ?? 1);
         var currentPageSize = Math.Clamp(pageSize ?? 20, 1, 100);
         var totalCount = await query.CountAsync();
-        var items = await ordered.Skip((currentPage - 1) * currentPageSize).Take(currentPageSize).ToListAsync();
+        var offset = ((long)currentPage - 1) * currentPageSize;
+        // Pages past the end return an empty list with the requested page metadata.
+        var items = offset >= totalCount || offset > int.MaxValue
+            ? await ordered.Where(_ => false).ToListAsync()
+            : await ordered.Skip((int)offset).Take(currentPageSize).ToListAsync();
         return Ok(new { Items = items, Page = currentPage, PageSize = currentPageSize, TotalCount = totalCount });
     }
 

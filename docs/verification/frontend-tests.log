@@ -1,0 +1,45 @@
+TAP version 13
+# Subtest: защищённое фото загружается с ключом через fetch и открывается в увеличении и очереди
+ok 1 - защищённое фото загружается с ключом через fetch и открывается в увеличении и очереди
+  ---
+  duration_ms: 10.849692
+  ...
+# Subtest: две вкладки: диалог показывает и подтверждает одну и ту же версию фото
+ok 2 - две вкладки: диалог показывает и подтверждает одну и ту же версию фото
+  ---
+  duration_ms: 6.812042
+  ...
+# Subtest: после перезагрузки страницы диалог загружает предпросмотр текущей версии
+ok 3 - после перезагрузки страницы диалог загружает предпросмотр текущей версии
+  ---
+  duration_ms: 5.42942
+  ...
+# Subtest: если показать версию не удалось, подтверждение остаётся заблокированным
+ok 4 - если показать версию не удалось, подтверждение остаётся заблокированным
+  ---
+  duration_ms: 1.719201
+  ...
+# Subtest: initial page requests paginated game summaries and does not load full games/tasks
+ok 5 - initial page requests paginated game summaries and does not load full games/tasks
+  ---
+  duration_ms: 9.005037
+  ...
+# Subtest: opening the Sets tab fetches one scoped task list without refetching visible sets
+ok 6 - opening the Sets tab fetches one scoped task list without refetching visible sets
+  ---
+  duration_ms: 2.695657
+  ...
+# Subtest: opening a game selector loads full game metadata on demand
+ok 7 - opening a game selector loads full game metadata on demand
+  ---
+  duration_ms: 2.317438
+  ...
+1..7
+# tests 7
+# suites 0
+# pass 7
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 158.244729

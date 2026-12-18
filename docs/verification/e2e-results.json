@@ -1,0 +1,140 @@
+{
+  "steps": [
+    {
+      "port": 8080,
+      "method": "POST",
+      "path": "/api/games",
+      "status": 201
+    },
+    {
+      "port": 8080,
+      "method": "POST",
+      "path": "/api/games/502/publish",
+      "status": 200
+    },
+    {
+      "port": 8080,
+      "method": "POST",
+      "path": "/api/tasks",
+      "status": 201
+    },
+    {
+      "port": 8080,
+      "method": "POST",
+      "path": "/api/tasks/25002/publish",
+      "status": 200
+    },
+    {
+      "port": 8080,
+      "method": "POST",
+      "path": "/api/formsets/generate",
+      "status": 201
+    },
+    {
+      "port": 8080,
+      "method": "POST",
+      "path": "/api/forms",
+      "status": 201
+    },
+    {
+      "port": 8080,
+      "method": "POST",
+      "path": "/api/formsets/25002/prepare",
+      "status": 200
+    },
+    {
+      "port": 8080,
+      "method": "POST",
+      "path": "/api/formsets/25002/print",
+      "status": 200
+    },
+    {
+      "port": 8080,
+      "method": "POST",
+      "path": "/api/formsets/25002/issue",
+      "status": 200
+    },
+    {
+      "port": 8090,
+      "method": "POST",
+      "path": "/api/submissions",
+      "status": 201
+    },
+    {
+      "port": 8090,
+      "method": "POST",
+      "path": "/api/submissions",
+      "status": 201
+    },
+    {
+      "port": 8090,
+      "method": "GET",
+      "path": "/api/judges",
+      "status": 200
+    },
+    {
+      "port": 8090,
+      "method": "PUT",
+      "path": "/api/judges/1/availability",
+      "status": 200
+    },
+    {
+      "port": 8090,
+      "method": "POST",
+      "path": "/api/judges",
+      "status": 201
+    },
+    {
+      "port": 8090,
+      "method": "POST",
+      "path": "/api/submissions/25002/photo",
+      "status": 200
+    },
+    {
+      "port": 8090,
+      "method": "GET",
+      "path": "/api/submissions/25002/photo?version=54b0623e79cd424985621bdce9f180d1.png",
+      "status": 200
+    },
+    {
+      "port": 8090,
+      "method": "POST",
+      "path": "/api/submissions/25002/validate-photo",
+      "status": 200
+    },
+    {
+      "port": 8090,
+      "method": "GET",
+      "path": "/api/judges/2/checks",
+      "status": 200
+    },
+    {
+      "port": 8090,
+      "method": "POST",
+      "path": "/api/checks/1/accept",
+      "status": 200
+    },
+    {
+      "port": 8090,
+      "method": "POST",
+      "path": "/api/checks/1/complete",
+      "status": 200
+    },
+    {
+      "port": 8090,
+      "method": "GET",
+      "path": "/api/results/1",
+      "status": 200
+    }
+  ],
+  "submission": 25002,
+  "photoVersion": "54b0623e79cd424985621bdce9f180d1.png",
+  "result": {
+    "id": 1,
+    "checkRequestId": 1,
+    "isCorrect": true,
+    "pointsAwarded": 7,
+    "comment": "E2E",
+    "createdAt": "2026-12-18T09:32:40.2417382Z"
+  }
+}

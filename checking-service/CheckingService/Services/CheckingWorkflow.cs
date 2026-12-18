@@ -13,7 +13,7 @@ public class BusinessException(int code, string message) : Exception(message)
 
 // Бизнес-логика проверки работ. Файлы, HTTP к сервису форм и очередь жюри вынесены
 // в IPhotoStorage, IGameFormsClient и ICheckDispatcher.
-public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsClient forms, ICheckDispatcher dispatcher,
+public partial class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsClient forms, ICheckDispatcher dispatcher,
     ILogger<CheckingWorkflow> logger)
 {
     private static BusinessException Bad(string message) => new(400, message);
@@ -47,7 +47,7 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
         PhotoUrl = c.Submission.PhotoPath == null ? null : $"/api/checks/{c.Id}/photo"
     };
 
-    public Task<IssuedForm[]> IssuedForms(int? id = null) => forms.IssuedForms(id);
+    public Task<IssuedForm[]> IssuedForms(int? id = null, CancellationToken cancellationToken = default) => forms.IssuedForms(id, cancellationToken);
 
     public async Task<int> TaskPointsForTask(int taskId)
     {
@@ -88,16 +88,23 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
         return submissions.Count;
     }
 
-    public async Task<Submission> Submit(SubmitRequest input)
+    public async Task<Submission> Submit(SubmitRequest input, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(input.TeamId) || string.IsNullOrWhiteSpace(input.Answer))
             throw Bad("TeamId и ответ обязательны.");
-        var form = (await IssuedForms(input.FormId)).SingleOrDefault();
+        var existing = await db.Submissions.AsNoTracking().SingleOrDefaultAsync(
+            s => s.FormId == input.FormId && s.GameName != null, cancellationToken);
+        if (existing != null)
+        {
+            if (existing.TeamId == input.TeamId.Trim() && existing.GameId == input.GameId
+                && existing.TaskId == input.TaskId && existing.Answer == input.Answer.Trim())
+                return existing;
+            throw Conflict("Решение по этой форме уже существует с другими данными.");
+        }
+        var form = (await IssuedForms(input.FormId, cancellationToken)).SingleOrDefault();
         if (form == null || form.GameId != input.GameId || form.TaskId != input.TaskId || form.TeamId != input.TeamId.Trim())
             throw Bad("Форма не выдана указанной команде, игре или задаче.");
-        if (await db.Submissions.AnyAsync(s => s.FormId == input.FormId && s.GameName != null))
-            throw Conflict("Решение по этой форме уже создано. Используйте существующее решение.");
-        var task = await forms.GetTask(form.TaskId);
+        var task = await forms.GetTask(form.TaskId, cancellationToken);
         if (task.Points is < 1 or > 10000)
             throw new BusinessException(502, "Сервис форм вернул некорректную стоимость задачи.");
         var submission = new Submission
@@ -107,7 +114,7 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
             TaskPoints = task.Points, TaskPointsCaptured = true
         };
         db.Submissions.Add(submission);
-        await db.SaveChangesAsync();
+        await db.SaveChangesAsync(cancellationToken);
         return submission;
     }
 
@@ -247,194 +254,6 @@ public class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsC
         }
         if (previous != null) photos.TryDelete(previous);
         return submission;
-    }
-
-    public async Task<CheckRequest> CreateCheck(int submissionId)
-    {
-        var submission = await db.Submissions.FindAsync(submissionId) ?? throw Missing("Решение");
-        if (submission.Status != SubmissionStatus.AcceptedForChecking) throw Conflict("Проверка создаётся только после подтверждения фотографии.");
-        var existing = await db.CheckRequests.FirstOrDefaultAsync(c => c.SubmissionId == submissionId);
-        if (existing != null) return existing; // Идемпотентно: проверка уже создана при подтверждении фото.
-
-        CheckRequest check;
-        await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-        {
-            check = new CheckRequest { SubmissionId = submissionId };
-            db.CheckRequests.Add(check);
-            await db.SaveChangesAsync();
-            await tx.CommitAsync();
-        }
-        await DispatchQuietly();
-        return check;
-    }
-
-    public async Task<Judge> CreateJudge(CreateJudgeRequest input)
-    {
-        if (string.IsNullOrWhiteSpace(input.Name)) throw Bad("Имя члена жюри обязательно.");
-        if (!Enum.IsDefined(input.Role)) throw Bad("Неизвестная роль жюри.");
-        Judge judge;
-        await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-        {
-            judge = new Judge { Name = input.Name.Trim(), Role = input.Role, IsAvailable = input.IsAvailable };
-            db.Judges.Add(judge);
-            await db.SaveChangesAsync();
-            await tx.CommitAsync();
-        }
-        await DispatchQuietly();
-        return judge;
-    }
-
-    private async Task<Judge> AvailableJudge(int id, bool seniorOnly)
-    {
-        var judge = await db.LockJudge(id) ?? throw Missing("Член жюри");
-        if (!judge.IsAvailable) throw Conflict("Член жюри недоступен.");
-        if (!seniorOnly && judge.Role != JudgeRole.Judge) throw Conflict("Первичная проверка назначается только обычному жюри.");
-        if (seniorOnly && judge.Role != JudgeRole.SeniorJudge) throw Conflict("Переданную работу может принять только старший член жюри.");
-        if (await db.CheckRequests.AnyAsync(c => c.JudgeId == id &&
-            (c.Status == CheckStatus.Assigned || c.Status == CheckStatus.Accepted || c.Status == CheckStatus.Escalated)))
-            throw Conflict("У члена жюри уже есть активная проверка.");
-        return judge;
-    }
-
-    public async Task<Judge> SetJudgeAvailability(int id, bool isAvailable)
-    {
-        Judge judge;
-        await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-        {
-            _ = await db.LockJudge(id) ?? throw Missing("Член жюри");
-            judge = await db.Judges.FindAsync(id) ?? throw Missing("Член жюри");
-            judge.IsAvailable = isAvailable;
-            if (!isAvailable)
-            {
-                var active = await db.CheckRequests.Where(c => c.JudgeId == id &&
-                    (c.Status == CheckStatus.Assigned || c.Status == CheckStatus.Accepted || c.Status == CheckStatus.Escalated))
-                    .ToListAsync();
-                foreach (var check in active)
-                {
-                    check.JudgeId = null;
-                    check.AssignedAt = null;
-                    check.Status = judge.Role == JudgeRole.SeniorJudge ? CheckStatus.Escalated : CheckStatus.Queued;
-                }
-            }
-            await db.SaveChangesAsync();
-            await tx.CommitAsync();
-        }
-        await DispatchQuietly();
-        return judge;
-    }
-
-    public async Task<CheckRequest> Assign(int id, int judgeId)
-    {
-        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-        var check = await db.CheckRequests.FindAsync(id) ?? throw Missing("Запрос на проверку");
-        if (check.Status != CheckStatus.Queued && !(check.Status == CheckStatus.Escalated && check.JudgeId == null))
-            throw Conflict("Назначать можно только ожидающую или переданную старшему работу.");
-        await AvailableJudge(judgeId, check.Status == CheckStatus.Escalated);
-        check.JudgeId = judgeId; check.AssignedAt = DateTime.UtcNow;
-        if (check.Status == CheckStatus.Queued) check.Status = CheckStatus.Assigned;
-        await db.SaveChangesAsync(); await tx.CommitAsync();
-        return check;
-    }
-
-    private async Task<CheckRequest> Owned(int id, int judgeId)
-    {
-        var judge = await db.LockJudge(judgeId) ?? throw Missing("Член жюри");
-        if (!judge.IsAvailable) throw Conflict("Член жюри недоступен.");
-        var check = await db.CheckRequests.FindAsync(id) ?? throw Missing("Запрос на проверку");
-        if (check.JudgeId != judgeId) throw Conflict("Работа назначена другому члену жюри.");
-        return check;
-    }
-
-    public async Task<CheckRequest> Accept(int id, int judgeId)
-    {
-        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-        var check = await Owned(id, judgeId);
-        if (check.Status != CheckStatus.Assigned && check.Status != CheckStatus.Escalated)
-            throw Conflict("Принять можно только назначенную работу.");
-        check.Status = CheckStatus.Accepted;
-        await db.SaveChangesAsync();
-        await tx.CommitAsync();
-        return check;
-    }
-
-    public async Task<CheckRequest> Decline(int id, int judgeId)
-    {
-        CheckRequest check;
-        await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-        {
-            check = await Owned(id, judgeId);
-            if (check.Status != CheckStatus.Assigned) throw Conflict("Отказаться можно только от назначенной работы до её принятия.");
-            // После отказа работа становится Escalated и назначается свободному старшему.
-            check.Status = CheckStatus.Escalated;
-            check.JudgeId = null; check.AssignedAt = null;
-            await db.SaveChangesAsync();
-            await tx.CommitAsync();
-        }
-        await DispatchQuietly();
-        return check;
-    }
-
-    public async Task<CheckRequest> Escalate(int id, int? seniorId)
-    {
-        CheckRequest check;
-        var shouldDispatch = !seniorId.HasValue;
-        await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable))
-        {
-            check = await db.CheckRequests.FindAsync(id) ?? throw Missing("Запрос на проверку");
-            if (check.Status != CheckStatus.Escalated || check.JudgeId != null)
-                throw Conflict("Эскалация доступна только для переданной работы, ещё не назначенной старшему.");
-            if (seniorId.HasValue)
-            {
-                await AvailableJudge(seniorId.Value, true);
-                check.JudgeId = seniorId.Value; check.AssignedAt = DateTime.UtcNow;
-                await db.SaveChangesAsync();
-            }
-            await tx.CommitAsync();
-        }
-        if (shouldDispatch) await DispatchQuietly();
-        return check;
-    }
-
-    public async Task<CheckResult> Complete(int id, CompleteRequest input)
-    {
-        var isCorrect = input.IsCorrect ?? throw Bad("Поле IsCorrect обязательно.");
-        CheckResult result;
-        // Сначала атомарно фиксируем решение. Очередь назначается уже после commit,
-        // поэтому независимые завершения не сериализуются на чтении всей очереди.
-        await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-        {
-            var check = await Owned(id, input.JudgeId);
-            if (check.Status != CheckStatus.Accepted) throw Conflict("Завершить можно только принятую работу; повторная правка результата запрещена.");
-            if (await db.CheckResults.AnyAsync(r => r.CheckRequestId == id)) throw Conflict("Результат уже записан.");
-            var submission = await db.Submissions.FindAsync(check.SubmissionId) ?? throw Missing("Решение");
-            // Историческая стоимость берётся только из сохранённого снимка (при создании решения или
-            // через RepairLegacyPoints). Текущую цену из «Листка» не подставляем: она может отличаться
-            // от исторической, а завершение не должно зависеть от доступности «Листка».
-            if (!submission.TaskPointsCaptured)
-                throw Conflict("Стоимость задачи ещё не восстановлена. Выполните POST /api/results/legacy-points с исторической стоимостью задачи.");
-            if (submission.TaskPoints is < 1 or > 10000) throw Conflict("В снимке задачи указана некорректная стоимость.");
-            result = new CheckResult
-            {
-                CheckRequestId = id,
-                IsCorrect = isCorrect,
-                PointsAwarded = isCorrect ? submission.TaskPoints : 0,
-                Comment = input.Comment?.Trim() ?? ""
-            };
-            db.CheckResults.Add(result);
-            check.Status = CheckStatus.Completed; check.CompletedAt = DateTime.UtcNow;
-            submission.Status = SubmissionStatus.Completed;
-            await db.SaveChangesAsync();
-            await tx.CommitAsync();
-        }
-        await DispatchQuietly();
-        return result;
-    }
-
-    public async Task<PhotoFile> PhotoForCheck(int id)
-    {
-        var filename = await db.CheckRequests.Where(c => c.Id == id).Select(c => c.Submission.PhotoPath).FirstOrDefaultAsync();
-        if (filename == null) throw Missing("Фотография или проверка");
-        return photos.Open(filename) ?? throw Missing("Фотография");
     }
 
     // Предпросмотр для участника отдаётся только по той версии, которая будет подтверждена (PhotoVersion).
