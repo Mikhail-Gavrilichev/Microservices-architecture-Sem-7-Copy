@@ -20,6 +20,17 @@ public class WorkflowService(AppDbContext db)
     private Task<GameTask?> LockTask(int id) =>
         db.Tasks.FromSqlInterpolated($"SELECT * FROM \"Tasks\" WHERE \"Id\" = {id} FOR UPDATE").SingleOrDefaultAsync();
 
+    // Общая блокировка строки игры для обеих правок правил и публикации. Reload внутри той же
+    // транзакции исключает устаревшие значения, если DbContext уже отслеживал эту сущность.
+    private async Task<Game?> LockGame(int id, CancellationToken cancellationToken)
+    {
+        var wasTracked = db.Games.Local.Any(x => x.Id == id);
+        var game = await db.Games.FromSqlInterpolated($"SELECT * FROM \"Games\" WHERE \"Id\" = {id} FOR UPDATE")
+            .SingleOrDefaultAsync(cancellationToken);
+        if (game is not null && wasTracked) await db.Entry(game).ReloadAsync(cancellationToken);
+        return game;
+    }
+
     // Общая блокировка строки комплекта: проверка статуса и смена состава/статуса комплекта
     // (CreateForm, DeleteForm, PrepareSet, PrepareForm, PrintForm, PrintSet, IssueSet) выполняются последовательно.
     private Task<FormSet?> LockFormSet(int id) =>
@@ -34,22 +45,29 @@ public class WorkflowService(AppDbContext db)
         return game;
     }
 
-    public async Task<Game> UpdateGameText(int id, string value, bool formRules)
+    public async Task<Game> UpdateGameText(int id, string value, bool formRules,
+        CancellationToken cancellationToken = default)
     {
-        var game = await db.Games.FindAsync(id) ?? throw Missing("Игра");
+        await using var transaction = await db.Database.BeginTransactionAsync(
+            IsolationLevel.ReadCommitted, cancellationToken);
+        var game = await LockGame(id, cancellationToken) ?? throw Missing("Игра");
         if (game.Status != GameStatus.Draft) throw Conflict("Правила опубликованной игры менять нельзя.");
         if (formRules) game.FormRules = value.Trim(); else game.Rules = value.Trim();
-        await db.SaveChangesAsync();
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return game;
     }
 
-    public async Task<Game> PublishGame(int id)
+    public async Task<Game> PublishGame(int id, CancellationToken cancellationToken = default)
     {
-        var game = await db.Games.FindAsync(id) ?? throw Missing("Игра");
+        await using var transaction = await db.Database.BeginTransactionAsync(
+            IsolationLevel.ReadCommitted, cancellationToken);
+        var game = await LockGame(id, cancellationToken) ?? throw Missing("Игра");
         if (string.IsNullOrWhiteSpace(game.Name)) throw Bad("Нельзя опубликовать игру без названия.");
         if (game.Status != GameStatus.Draft) throw Conflict("Игра уже опубликована.");
         game.Status = GameStatus.Published;
-        await db.SaveChangesAsync();
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return game;
     }
 

@@ -1,0 +1,9 @@
+HEAD=57f75374ae4ced9522536009c80a0fcdd699928e
+PARENT=44b77dd51abbec5fffea9ba4db50b303d7d57d71
+CHANGED PATHS
+A	gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.GameLockFailures.cs
+A	gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.GameLocks.cs
+M	gameforms-service/GameFormsService/Controllers/GamesController.cs
+M	gameforms-service/GameFormsService/Services/WorkflowService.cs
+DIFF CHECK
+STATUS

@@ -1,0 +1,64 @@
+{
+  "baseline": "44b77dd51abbec5fffea9ba4db50b303d7d57d71",
+  "baseline_tracked_files": 136,
+  "unchanged_baseline_files_byte_identical": 134,
+  "actual_changes": [
+    "gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.GameLockFailures.cs",
+    "gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.GameLocks.cs",
+    "gameforms-service/GameFormsService/Controllers/GamesController.cs",
+    "gameforms-service/GameFormsService/Services/WorkflowService.cs"
+  ],
+  "unexpected_changed_paths": [],
+  "unexpected_different_baseline_files": [],
+  "method_comparisons": {
+    "gameforms-service/GameFormsService/Services/WorkflowService.cs:CreateGame": true,
+    "gameforms-service/GameFormsService/Services/WorkflowService.cs:CreateTask": true,
+    "gameforms-service/GameFormsService/Services/WorkflowService.cs:EditTask": true,
+    "gameforms-service/GameFormsService/Services/WorkflowService.cs:ChangeAnswer": true,
+    "gameforms-service/GameFormsService/Services/WorkflowService.cs:PublishTask": true,
+    "gameforms-service/GameFormsService/Services/WorkflowService.cs:UnpublishTask": true,
+    "gameforms-service/GameFormsService/Services/WorkflowService.cs:GenerateSets": true,
+    "gameforms-service/GameFormsService/Services/WorkflowService.cs:CreateForm": true,
+    "gameforms-service/GameFormsService/Services/WorkflowService.cs:DeleteForm": true,
+    "gameforms-service/GameFormsService/Services/WorkflowService.cs:PrepareForm": true,
+    "gameforms-service/GameFormsService/Services/WorkflowService.cs:PrintForm": true,
+    "gameforms-service/GameFormsService/Services/WorkflowService.cs:PrepareSet": true,
+    "gameforms-service/GameFormsService/Services/WorkflowService.cs:PrintSet": true,
+    "gameforms-service/GameFormsService/Services/WorkflowService.cs:IssueSet": true,
+    "gameforms-service/GameFormsService/Controllers/GamesController.cs:Create": true,
+    "gameforms-service/GameFormsService/Controllers/GamesController.cs:List": true,
+    "gameforms-service/GameFormsService/Controllers/GamesController.cs:Get": true
+  },
+  "required_patterns": {
+    "games pagination uses long and range check": true,
+    "form-set pagination uses long and range check": true,
+    "submission pagination uses long and range check": true,
+    "forms HTTP timeout and cancellation": true,
+    "forms client propagates cancellation": true,
+    "workflow saves with cancellation": true,
+    "Keys mode and team ownership": true,
+    "photo validation and safe paths": true,
+    "existing task and form-set locks": true
+  },
+  "split_files": {
+    "checking-service/CheckingService/Services/CheckingWorkflow.Jury.cs": true,
+    "checking-service/CheckingService.Tests/PaginationTests.cs": true,
+    "checking-service/CheckingService.Tests/ProviderBudgetTests.cs": true,
+    "checking-service/CheckingService.Tests/TeamAuthorizationTests.cs": true,
+    "checking-service/frontend/checking.js": true,
+    "checking-service/frontend/events.js": true,
+    "checking-service/frontend/participants.js": true,
+    "gameforms-service/frontend/events.js": true,
+    "gameforms-service/frontend/views.js": true,
+    "gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.Lifecycle.cs": true,
+    "gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.Pagination.cs": true
+  },
+  "checks": {
+    "exact_changed_path_set": true,
+    "all_other_baseline_files_byte_identical": true,
+    "all_untargeted_method_blocks_byte_identical": true,
+    "required_fix_patterns_present": true,
+    "split_files_preserved_byte_identical": true
+  },
+  "success": true
+}

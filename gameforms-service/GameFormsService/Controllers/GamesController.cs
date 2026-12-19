@@ -69,13 +69,16 @@ public class GamesController(AppDbContext db, WorkflowService workflow) : Contro
 
     [RequireOrganizerKey]
     [HttpPut("{id:int}/rules")]
-    public async Task<IActionResult> Rules(int id, TextRequest request) => Ok(await workflow.UpdateGameText(id, request.Value, false));
+    public async Task<IActionResult> Rules(int id, TextRequest request) =>
+        Ok(await workflow.UpdateGameText(id, request.Value, false, HttpContext.RequestAborted));
 
     [RequireOrganizerKey]
     [HttpPut("{id:int}/form-rules")]
-    public async Task<IActionResult> FormRules(int id, TextRequest request) => Ok(await workflow.UpdateGameText(id, request.Value, true));
+    public async Task<IActionResult> FormRules(int id, TextRequest request) =>
+        Ok(await workflow.UpdateGameText(id, request.Value, true, HttpContext.RequestAborted));
 
     [RequireOrganizerKey]
     [HttpPost("{id:int}/publish")]
-    public async Task<IActionResult> Publish(int id) => Ok(await workflow.PublishGame(id));
+    public async Task<IActionResult> Publish(int id) =>
+        Ok(await workflow.PublishGame(id, HttpContext.RequestAborted));
 }

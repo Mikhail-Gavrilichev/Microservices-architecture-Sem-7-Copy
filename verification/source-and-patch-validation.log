@@ -1,0 +1,8 @@
+SOURCE ARCHIVE CHECK
+PASS: 138 tracked source files match 57f75374ae4ced9522536009c80a0fcdd699928e byte-for-byte
+PASS: no .git, bin or obj artifacts
+PATCH CHECK
+Preparing worktree (detached HEAD 44b77dd)
+HEAD is now at 44b77dd 1
+PASS: git apply --check --index against 44b77dd
+PASS: applied patch index is identical to 57f75374ae4ced9522536009c80a0fcdd699928e

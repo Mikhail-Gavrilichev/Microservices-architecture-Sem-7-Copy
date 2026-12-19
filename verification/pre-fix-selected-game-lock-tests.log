@@ -1,0 +1,44 @@
+  GameFormsService -> /home/user/work/implementation-1/gameforms-service/GameFormsService/bin/Debug/net8.0/GameFormsService.dll
+  GameFormsService.Tests -> /home/user/work/implementation-1/gameforms-service/GameFormsService.Tests/bin/Debug/net8.0/GameFormsService.Tests.dll
+Test run for /home/user/work/implementation-1/gameforms-service/GameFormsService.Tests/bin/Debug/net8.0/GameFormsService.Tests.dll (.NETCoreApp,Version=v8.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:06.47]     GameFormsService.Tests.FormSetConcurrencyTests.GameRulesEditAndPublish_AreSerializedByGameLock(formRules: False) [FAIL]
+  Failed GameFormsService.Tests.FormSetConcurrencyTests.GameRulesEditAndPublish_AreSerializedByGameLock(formRules: False) [633 ms]
+  Error Message:
+   Assert.Equal() Failure: Values differ
+Expected: Conflict
+Actual:   OK
+  Stack Trace:
+     at GameFormsService.Tests.FormSetConcurrencyTests.GameRulesEditAndPublish_AreSerializedByGameLock(Boolean formRules) in /home/user/work/implementation-1/gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.GameLocks.cs:line 93
+--- End of stack trace from previous location ---
+[xUnit.net 00:00:09.78]     GameFormsService.Tests.FormSetConcurrencyTests.GameRulesEditAndPublish_AreSerializedByGameLock(formRules: True) [FAIL]
+  Failed GameFormsService.Tests.FormSetConcurrencyTests.GameRulesEditAndPublish_AreSerializedByGameLock(formRules: True) [121 ms]
+  Error Message:
+   Assert.Equal() Failure: Values differ
+Expected: Conflict
+Actual:   OK
+  Stack Trace:
+     at GameFormsService.Tests.FormSetConcurrencyTests.GameRulesEditAndPublish_AreSerializedByGameLock(Boolean formRules) in /home/user/work/implementation-1/gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.GameLocks.cs:line 93
+--- End of stack trace from previous location ---
+[xUnit.net 00:00:12.96]     GameFormsService.Tests.FormSetConcurrencyTests.LockedRulesEdit_RefreshesPreviouslyTrackedGame [FAIL]
+  Failed GameFormsService.Tests.FormSetConcurrencyTests.LockedRulesEdit_RefreshesPreviouslyTrackedGame [83 ms]
+  Error Message:
+   Assert.Throws() Failure: No exception was thrown
+Expected: typeof(GameFormsService.Services.BusinessException)
+  Stack Trace:
+     at GameFormsService.Tests.FormSetConcurrencyTests.LockedRulesEdit_RefreshesPreviouslyTrackedGame() in /home/user/work/implementation-1/gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.GameLocks.cs:line 247
+   at GameFormsService.Tests.FormSetConcurrencyTests.LockedRulesEdit_RefreshesPreviouslyTrackedGame() in /home/user/work/implementation-1/gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.GameLocks.cs:line 252
+   at GameFormsService.Tests.FormSetConcurrencyTests.LockedRulesEdit_RefreshesPreviouslyTrackedGame() in /home/user/work/implementation-1/gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.GameLocks.cs:line 252
+--- End of stack trace from previous location ---
+[xUnit.net 00:00:15.69]     GameFormsService.Tests.FormSetConcurrencyTests.ParallelPublishGame_OnlyOneSucceeds [FAIL]
+  Failed GameFormsService.Tests.FormSetConcurrencyTests.ParallelPublishGame_OnlyOneSucceeds [94 ms]
+  Error Message:
+   Assert.Equal() Failure: Values differ
+Expected: 1
+Actual:   2
+  Stack Trace:
+     at GameFormsService.Tests.FormSetConcurrencyTests.ParallelPublishGame_OnlyOneSucceeds() in /home/user/work/implementation-1/gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.GameLocks.cs:line 188
+--- End of stack trace from previous location ---
+
+Failed!  - Failed:     4, Passed:     1, Skipped:     0, Total:     5, Duration: 41 s - GameFormsService.Tests.dll (net8.0)
+VSTEST_ARTIFACTS_DIRECTORY environment variable was not found, falling back to a user-private temporary directory. This is most likely caused by an outdated Microsoft.NET.Test.Sdk package reference in the test project.
