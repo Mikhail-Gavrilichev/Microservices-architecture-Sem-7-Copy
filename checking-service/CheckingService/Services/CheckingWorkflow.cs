@@ -35,15 +35,17 @@ public partial class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGa
     public static object SubmissionView(Submission s) => new
     {
         s.Id, s.TeamId, s.GameId, s.FormId, s.TaskId, s.Answer, s.PhotoPath,
-        s.PhotoFormId, s.TaskCondition, s.Status, s.CreatedAt
+        s.PhotoFormId, s.TaskCondition, s.IsManual, s.Status, s.CreatedAt
     };
 
 
     public static object JudgeView(CheckRequest c) => new
     {
         c.Id, c.SubmissionId, c.JudgeId, c.Status, c.CreatedAt, c.AssignedAt, c.CompletedAt,
+        c.ModeratorComment, c.Attempt,
         c.Submission.GameName, c.Submission.GameId, c.Submission.FormId, c.Submission.TaskId,
         c.Submission.TaskCondition, c.Submission.Answer, c.Submission.CorrectAnswer,
+        c.Submission.IsManual, c.Submission.ManualNote,
         PhotoUrl = c.Submission.PhotoPath == null ? null : $"/api/checks/{c.Id}/photo"
     };
 
@@ -122,6 +124,7 @@ public partial class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGa
     {
         Submission submission;
         string? previous;
+        var obsoleteFiles = new List<string>();
         await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             submission = await db.LockSubmission(id) ?? throw Missing("Решение");
@@ -180,10 +183,31 @@ public partial class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGa
             var filename = photos.Save(bytes, extension); // GUID-файл одновременно служит идентификатором версии фото.
             try
             {
+                if (previous != null && !await db.SubmissionPhotoVersions.AnyAsync(v =>
+                    v.SubmissionId == id && v.FileName == previous))
+                    db.SubmissionPhotoVersions.Add(new SubmissionPhotoVersion
+                    {
+                        SubmissionId = id, FileName = previous, CreatedAt = submission.CreatedAt
+                    });
+                db.SubmissionPhotoVersions.Add(new SubmissionPhotoVersion
+                {
+                    SubmissionId = id, FileName = filename, CreatedAt = DateTime.UtcNow
+                });
                 submission.PhotoPath = filename;
                 submission.PhotoFormId = input.PhotoFormId;
                 submission.Status = SubmissionStatus.PhotoAttached;
                 await db.SaveChangesAsync();
+
+                // В истории остаются только 3 последние версии; более старые файлы удаляем после commit.
+                var versions = await db.SubmissionPhotoVersions.Where(v => v.SubmissionId == id)
+                    .OrderByDescending(v => v.Id).ToListAsync();
+                var excess = versions.Skip(3).ToList();
+                if (excess.Count > 0)
+                {
+                    obsoleteFiles.AddRange(excess.Select(v => v.FileName));
+                    db.SubmissionPhotoVersions.RemoveRange(excess);
+                    await db.SaveChangesAsync();
+                }
                 await tx.CommitAsync();
             }
             catch
@@ -192,7 +216,7 @@ public partial class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGa
                 throw;
             }
         }
-        if (previous != null && previous != submission.PhotoPath) photos.TryDelete(previous);
+        foreach (var file in obsoleteFiles) photos.TryDelete(file);
         return submission;
     }
 
@@ -241,18 +265,15 @@ public partial class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGa
     public async Task<Submission> Resubmit(int id, ResubmitRequest input)
     {
         Submission submission;
-        string? previous;
         await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             submission = await db.LockSubmission(id) ?? throw Missing("Решение");
             if (submission.Status != SubmissionStatus.PhotoInvalid) throw Conflict("Повторная отправка возможна только после отклонения фото.");
             if (string.IsNullOrWhiteSpace(input.Answer)) throw Bad("Ответ не может быть пустым.");
-            previous = submission.PhotoPath;
             submission.Answer = input.Answer.Trim(); submission.PhotoPath = null; submission.PhotoFormId = null; submission.Status = SubmissionStatus.Created;
             await db.SaveChangesAsync();
             await tx.CommitAsync();
         }
-        if (previous != null) photos.TryDelete(previous);
         return submission;
     }
 

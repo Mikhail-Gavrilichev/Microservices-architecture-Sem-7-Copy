@@ -26,11 +26,12 @@ public class ChecksController(AppDbContext db, CheckingWorkflow workflow) : Cont
     }
 
     [HttpGet("queue")]
-    public async Task<IActionResult> Queue()
+    public async Task<IActionResult> Queue([FromQuery] int? taskId)
     {
-        var checks = await db.CheckRequests.AsNoTracking().Include(x => x.Submission)
-            .Where(x => x.Status == CheckStatus.Queued || (x.Status == CheckStatus.Escalated && x.JudgeId == null))
-            .OrderBy(x => x.CreatedAt).ToListAsync();
+        var query = db.CheckRequests.AsNoTracking().Include(x => x.Submission)
+            .Where(x => x.Status == CheckStatus.Queued || (x.Status == CheckStatus.Escalated && x.JudgeId == null));
+        if (taskId.HasValue) query = query.Where(x => x.Submission.TaskId == taskId.Value);
+        var checks = await query.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToListAsync();
         return Ok(checks.Select(CheckingWorkflow.JudgeView));
     }
 
@@ -77,5 +78,19 @@ public class ChecksController(AppDbContext db, CheckingWorkflow workflow) : Cont
     {
         var result = await workflow.Complete(id, request);
         return Ok(new { result.Id, result.CheckRequestId, result.IsCorrect, result.PointsAwarded, result.Comment, result.CreatedAt });
+    }
+
+    [HttpPost("{id:int}/recheck")]
+    public async Task<IActionResult> Recheck(int id, RecheckRequest request)
+    {
+        var check = await workflow.Recheck(id, request.ModeratorComment);
+        return await ViewCheck(check.Id);
+    }
+
+    [HttpPost("recheck-task")]
+    public async Task<IActionResult> RecheckTask(RecheckTaskRequest request)
+    {
+        var (taskId, requeued, checkIds) = await workflow.RecheckTask(request.TaskId, request.ModeratorComment);
+        return Ok(new { taskId, requeued, checkIds });
     }
 }

@@ -83,6 +83,29 @@ public class SubmissionsController(AppDbContext db, CheckingWorkflow workflow) :
     [HttpPost("{id:int}/resubmit")]
     public async Task<IActionResult> Resubmit(int id, ResubmitRequest request)
         => Ok(CheckingWorkflow.SubmissionView(await workflow.Resubmit(id, request)));
+
+    // Последние 3 версии фото доступны только своей команде: список и архивный предпросмотр.
+    [HttpGet("{id:int}/photos")]
+    public async Task<IActionResult> Photos(int id)
+    {
+        var submission = await db.Submissions.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id);
+        if (submission == null) return NotFound(new { error = "Решение не найдено." });
+        var versions = await db.SubmissionPhotoVersions.AsNoTracking().Where(v => v.SubmissionId == id)
+            .OrderByDescending(v => v.Id).Take(3).ToListAsync();
+        return Ok(versions.Select(v => new
+        {
+            Version = v.FileName,
+            v.CreatedAt,
+            IsCurrent = v.FileName == submission.PhotoPath
+        }));
+    }
+
+    [HttpGet("{id:int}/photos/{version}")]
+    public async Task<IActionResult> PhotoVersion(int id, string version)
+    {
+        var photo = await workflow.PhotoForHistory(id, version);
+        return File(photo.Content, photo.ContentType);
+    }
 }
 
 [ApiController]

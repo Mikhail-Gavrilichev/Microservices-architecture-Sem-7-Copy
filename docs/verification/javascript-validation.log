@@ -1,8 +1,1 @@
-node --check
-PASS checking-service/frontend/app.js
-PASS checking-service/frontend/checking.js
-PASS checking-service/frontend/events.js
-PASS checking-service/frontend/participants.js
-PASS gameforms-service/frontend/app.js
-PASS gameforms-service/frontend/events.js
-PASS gameforms-service/frontend/views.js
+node --check OK: 14 files

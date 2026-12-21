@@ -1,8 +1,8 @@
 {
-  "pdf_sha256": "8c40c7d818bde4665155c05aad057c8050e684bc45dfe93e950f4ad21f422750",
-  "pages": 153,
+  "pdf_sha256": "7757107e6a56b6a646ffc6d48b6465a8224bd1cdc0dbf516814ca2c6e7d4d352",
+  "pages": 213,
   "empty_text_pages": [],
-  "extracted_characters": 287085,
+  "extracted_characters": 383196,
   "all_page_texts_preserved_verbatim": true,
   "replacement_characters": 0,
   "image_sha256": "f1e6a8a8cec2bb912eecbf0459865616557ff306080ddcfa6869831b20cb42e1",
@@ -51,5 +51,6 @@
       ],
       "bytes": 454010
     }
-  ]
+  ],
+  "note": "Исходный PDF версии 2d1ed65 (153 стр.) и обновлённый PDF версии 4ad2c24 (213 стр.) сохранены как текст в docs/prompts/original-*.md; проверено постраничное совпадение."
 }

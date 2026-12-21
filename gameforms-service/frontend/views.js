@@ -70,25 +70,28 @@ function switchTab(tab, loadData = true) {
     else loadTasks(state.setGameId).catch(error => toast('Не удалось загрузить задачи: ' + error.message, true));
   } else { state.tasks = []; render(); }
 }
-function printView(id) {
-  const detail = state.details[id];
-  const set = state.sets.find(item => item.id === id);
-  if (!detail || !set) { toast('Данные комплекта не загружены. Обновите страницу.', true); return; }
-  const game = availableGames().find(g => g.id === set.gameId);
-  const rows = detail.forms.map((f, index) => {
-    const task = state.tasks.find(t => t.id === f.taskId);
-    return `<section style="padding:24px 0;border-bottom:1px solid #bbb;break-inside:avoid"><h2>Форма #${f.id} · ${index + 1}. ${escapeHtml(task?.title || f.taskTitle)} <small style="font-weight:normal">(${task?.points ?? 1} балл.)</small></h2><p style="white-space:pre-wrap">${escapeHtml(task?.condition || '')}</p><div style="margin-top:42px">Ответ: _________________________________________________________</div></section>`;
-  }).join('');
-  const popup = window.open('', '_blank'); if (!popup) { toast('Разрешите всплывающие окна для печати.', true); return; }
-  popup.document.write(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Формы — комплект #${id}</title></head><body style="font-family:Arial,sans-serif;max-width:800px;margin:40px auto;padding:20px;color:#222"><h1>${escapeHtml(game?.name || 'Игра')}</h1><p>Комплект #${id}</p><p>${escapeHtml(game?.formRules || '')}</p>${rows}</body></html>`);
-  popup.document.close();
-  popup.focus(); popup.print();
+async function printView(id) {
+  const popup = window.open('', '_blank');
+  if (!popup) { toast('Разрешите всплывающие окна для печати.', true); return; }
+  try {
+    const { data, cacheStatus } = await apiRaw(`/formsets/${id}/print`);
+    const forms = Array.isArray(data.forms) ? data.forms : [];
+    const rows = forms.map((form, index) => `<section style="padding:24px 0;border-bottom:1px solid #bbb;break-inside:avoid"><h2>Форма #${escapeHtml(form.formId)} · ${index + 1}. ${escapeHtml(form.taskTitle)} <small style="font-weight:normal">(${escapeHtml(form.points)} балл.)</small></h2><p style="white-space:pre-wrap">${escapeHtml(form.condition || '')}</p><div style="margin-top:42px">Ответ: _________________________________________________________</div></section>`).join('');
+    const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Формы — комплект #${escapeHtml(data.setId ?? id)}</title></head><body style="font-family:Arial,sans-serif;max-width:800px;margin:40px auto;padding:20px;color:#222"><h1>${escapeHtml(data.gameName || 'Игра')}</h1><p>Комплект #${escapeHtml(data.setId ?? id)} · команда ${escapeHtml(data.teamId || '')}</p><p>${escapeHtml(data.rules || '')}</p><p><strong>Правила формы:</strong> ${escapeHtml(data.formRules || '')}</p>${rows}</body></html>`;
+    popup.document.write(html);
+    popup.document.close();
+    popup.focus(); popup.print();
+    toast(cacheStatus === 'HIT' ? 'Лист печати открыт из кэша.' : 'Лист печати сформирован.');
+  } catch (error) {
+    try { if (popup && typeof popup.close === 'function') popup.close(); } catch { /* окно уже закрыто */ }
+    toast('Не удалось подготовить лист печати: ' + error.message, true);
+  }
 }
 async function run(action, id, button) {
   if (action === 'show-game') { state.selectedGame = state.selectedGame === id ? null : id; render(); return; }
   if (action === 'show-task') { state.selectedTask = state.selectedTask === id ? null : id; render(); return; }
   if (action === 'tasks-game') { state.taskGameId = id; switchTab('tasks'); return; }
-  if (action === 'print-view') { printView(id); return; }
+  if (action === 'print-view') { await printView(id); return; }
   if (action === 'rules' || action === 'form-rules') {
     const game = availableGames().find(g => g.id === id);
     state.textEdit = { id, kind: action }; $('#textDialogTitle').textContent = action === 'rules' ? 'Правила игры' : 'Правила формы';

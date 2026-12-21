@@ -12,6 +12,43 @@ $('#noBtn').addEventListener('click', () => decide(false));
 $('#prevBtn').addEventListener('click', () => go(state.idx - 1));
 $('#nextBtn').addEventListener('click', () => go(state.idx + 1));
 $('#escalateBtn').addEventListener('click', passToSenior);
+$('#judgeTaskFilter').addEventListener('change', (event) => setTaskFilter(event.currentTarget.value));
+$('#queueTaskFilter').addEventListener('change', async (event) => {
+  state.queueTaskId = Number(event.currentTarget.value) || null;
+  try { await loadOrganizer(); } catch (error) { toast(error.message, true); }
+});
+
+$('#manualForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  let file = form.elements.photo.files && form.elements.photo.files[0];
+  try {
+    const data = new FormData();
+    data.append('teamId', form.elements.teamId.value.trim());
+    data.append('gameId', form.elements.gameId.value);
+    data.append('taskId', form.elements.taskId.value);
+    data.append('answer', form.elements.answer.value);
+    data.append('note', form.elements.note.value);
+    if (file) {
+      file = await compressPhotoFile(file);
+      data.append('photo', file);
+    }
+    await api('/manual/submissions', 'POST', data);
+    form.reset();
+    await loadOrganizer();
+    toast('Работа с нечитаемого бланка добавлена в очередь.');
+  } catch (error) { toast(error.message, true); }
+});
+
+$('#recheckForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  try {
+    const result = await recheckTask(form.elements.taskId.value, form.elements.comment.value);
+    await loadOrganizer();
+    toast(`Перепроверка запущена: новых проверок ${result.requeued}.`);
+  } catch (error) { toast(error.message, true); }
+});
 
 $('#doneRefresh').addEventListener('click', async () => {
   try {
@@ -49,23 +86,29 @@ $('#submitForm').addEventListener('submit', async (event) => {
   } catch (error) { toast(error.message, true); }
 });
 
-$('#photoForm').elements.file.addEventListener('change', (event) => {
+$('#photoForm').elements.file.addEventListener('change', async (event) => {
   const file = event.target.files[0];
+  const seq = ++state.photoSelectSeq;
   state.pendingPhoto = null;
+  state.pendingFile = null;
   $('#photoPreview').innerHTML = '';
   if (!file) return;
+  const prepared = await compressPhotoFile(file);
+  if (seq !== state.photoSelectSeq) return;
+  state.pendingFile = prepared;
   const reader = new FileReader();
   reader.onload = () => {
+    if (seq !== state.photoSelectSeq) return;
     state.pendingPhoto = reader.result;
     $('#photoPreview').innerHTML = `<img class="thumb" src="${esc(reader.result)}" alt="Предпросмотр фотографии">`;
   };
-  reader.readAsDataURL(file);
+  reader.readAsDataURL(prepared);
 });
 
 $('#photoForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
-  const file = form.elements.file.files[0];
+  const file = state.pendingFile || form.elements.file.files[0];
   if (!file) { toast('Выберите файл.', true); return; }
   const id = Number(form.elements.submissionId.value);
   const data = new FormData();
@@ -73,7 +116,10 @@ $('#photoForm').addEventListener('submit', async (event) => {
   data.append('photoFormId', form.elements.photoFormId.value);
   try {
     const updated = await api(`/submissions/${id}/photo`, 'POST', data);
-    if (state.pendingPhoto && updated?.photoPath) state.previews[updated.photoPath] = state.pendingPhoto;
+    if (state.pendingPhoto && updated?.photoPath) {
+      state.previews[updated.photoPath] = state.pendingPhoto;
+      state.photoHistory[id] = rememberPhotoVersion(id, updated.photoPath, state.pendingPhoto);
+    }
     $('#photoDialog').close();
     await loadParticipant();
     toast('Фото загружено. Подтвердите читаемость.');
@@ -186,6 +232,26 @@ document.addEventListener('click', async (event) => {
     return;
   }
 
+  const recheckButton = event.target.closest('[data-recheck]');
+  if (recheckButton) {
+    const form = $('#recheckForm');
+    let comment = form.elements.comment.value.trim();
+    if (!comment && window.prompt) {
+      comment = (window.prompt('Комментарий модератора для перепроверки:') || '').trim();
+    }
+    if (!comment) { toast('Комментарий модератора обязателен для перепроверки.', true); return; }
+    recheckButton.disabled = true;
+    try {
+      await recheckSingle(Number(recheckButton.dataset.recheck), comment);
+      await loadOrganizer();
+      toast('Работа возвращена на перепроверку.');
+    } catch (error) {
+      toast(error.message, true);
+      recheckButton.disabled = false;
+    }
+    return;
+  }
+
   const thumb = event.target.closest('.thumb');
   if (thumb && thumb.src) openZoom(thumb.src);
 });
@@ -210,6 +276,7 @@ document.addEventListener('keydown', (event) => {
 function boot() {
   state.decisions = readLS(LS.decisions, {});
   state.demo = readLS(LS.demo, []);
+  state.photoHistory = readPhotoHistoryMap();
   state.catalog = [];
   $('#loginForm').elements.name.value = readLS(LS.lastName, '');
   const user = readLS(LS.user, null);

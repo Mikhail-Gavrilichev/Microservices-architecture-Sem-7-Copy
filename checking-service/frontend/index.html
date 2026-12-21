@@ -6,7 +6,9 @@
 <title>Вердикт — проверка работ</title>
 <link rel="stylesheet" href="/styles.css">
 <script src="/app.js" defer></script>
+<script src="/photos.js" defer></script>
 <script src="/checking.js" defer></script>
+<script src="/demo.js" defer></script>
 <script src="/participants.js" defer></script>
 <script src="/events.js" defer></script>
 </head>
@@ -46,6 +48,14 @@
   <!-- Быстрая проверка: одна работа — один экран -->
   <section id="checkView" class="check" hidden>
     <div class="notice" id="judgeNotice" hidden></div>
+
+    <div class="check-tools" id="checkTools">
+      <label class="filter-inline">Задача
+        <select id="judgeTaskFilter"><option value="">Все задачи</option></select>
+      </label>
+      <div class="condition-reminder" id="conditionReminder" aria-live="polite"></div>
+    </div>
+    <div class="moderator-comment" id="moderatorComment" hidden></div>
 
     <div class="pair" id="pair">
       <div class="col">
@@ -122,6 +132,32 @@
     </div>
 
     <div class="block">
+      <h3>Ручной ввод нечитаемого бланка</h3>
+      <p class="muted">Если бланк повреждён или не читается, внесите команду, задачу и ответ вручную и приложите фото бланка.</p>
+      <form id="manualForm" class="inline-form">
+        <label class="field">Команда
+          <input name="teamId" required maxlength="100" placeholder="team-1">
+        </label>
+        <label class="field narrow">Игра (ID)
+          <input name="gameId" type="number" min="1" required>
+        </label>
+        <label class="field narrow">Задача (ID)
+          <input name="taskId" type="number" min="1" required>
+        </label>
+        <label class="field grow">Ответ
+          <textarea name="answer" rows="2" required></textarea>
+        </label>
+        <label class="field">Примечание
+          <input name="note" maxlength="1000" placeholder="Что повреждено">
+        </label>
+        <label class="field">Фото бланка
+          <input name="photo" type="file" accept="image/png,image/jpeg">
+        </label>
+        <button class="btn primary" type="submit">Внести вручную</button>
+      </form>
+    </div>
+
+    <div class="block">
       <h3>Жюри <span class="muted" id="judgeInfo"></span></h3>
       <div class="list" id="judgeList"></div>
       <form id="judgeForm" class="inline-form">
@@ -142,11 +178,28 @@
     <div class="block">
       <h3>Очередь проверки <span class="muted" id="queueInfo"></span></h3>
       <div class="row">
+        <label class="field narrow">Задача в очереди
+          <input id="queueTaskFilter" type="number" min="1" placeholder="Все задачи">
+        </label>
         <label class="field">Назначить на
           <select id="assignJudge"></select>
         </label>
       </div>
       <div class="list" id="queueList"></div>
+    </div>
+
+    <div class="block">
+      <h3>Перепроверка работ</h3>
+      <p class="muted">Апелляция или ошибка в условии: укажите задачу и комментарий модератора. Завершённые работы задачи вернутся в очередь, старые результаты сохранятся как заменённые.</p>
+      <form id="recheckForm" class="inline-form">
+        <label class="field narrow">Задача (ID)
+          <input name="taskId" type="number" min="1" required>
+        </label>
+        <label class="field grow">Комментарий модератора
+          <input name="comment" required maxlength="500" placeholder="Апелляция команды или опечатка в условии">
+        </label>
+        <button class="btn primary" type="submit">Перепроверить все работы задачи</button>
+      </form>
     </div>
 
     <div class="block">

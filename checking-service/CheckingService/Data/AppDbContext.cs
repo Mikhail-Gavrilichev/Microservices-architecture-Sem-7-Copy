@@ -9,6 +9,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<CheckRequest> CheckRequests => Set<CheckRequest>();
     public DbSet<Judge> Judges => Set<Judge>();
     public DbSet<CheckResult> CheckResults => Set<CheckResult>();
+    public DbSet<SubmissionPhotoVersion> SubmissionPhotoVersions => Set<SubmissionPhotoVersion>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -23,8 +24,11 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             .HasForeignKey(x => x.JudgeId).OnDelete(DeleteBehavior.Restrict);
         modelBuilder.Entity<CheckResult>().HasOne(x => x.CheckRequest).WithOne()
             .HasForeignKey<CheckResult>(x => x.CheckRequestId).OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<SubmissionPhotoVersion>().HasOne(x => x.Submission).WithMany()
+            .HasForeignKey(x => x.SubmissionId).OnDelete(DeleteBehavior.Restrict);
 
-        modelBuilder.Entity<CheckRequest>().HasIndex(x => x.SubmissionId).IsUnique();
+        // Перепроверка создаёт новую заявку по тому же решению; история старых проверок сохраняется.
+        modelBuilder.Entity<CheckRequest>().HasIndex(x => x.SubmissionId);
         modelBuilder.Entity<CheckRequest>().HasIndex(x => x.JudgeId).IsUnique()
             .HasFilter("\"JudgeId\" IS NOT NULL AND \"Status\" IN ('Assigned', 'Accepted', 'Escalated')");
         modelBuilder.Entity<CheckResult>().HasIndex(x => x.CheckRequestId).IsUnique();

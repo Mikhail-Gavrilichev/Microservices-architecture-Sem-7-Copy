@@ -11,11 +11,12 @@ public class BusinessException(int statusCode, string message) : Exception(messa
     public int StatusCode { get; } = statusCode;
 }
 
-public class WorkflowService(AppDbContext db)
+public class WorkflowService(AppDbContext db, BoundedPrintCache<PrintableSet>? printCache = null)
 {
     private static BusinessException Bad(string message) => new(400, message);
     private static BusinessException Conflict(string message) => new(409, message);
     private static BusinessException Missing(string what) => new(404, $"{what} не найден(а).");
+    private void InvalidatePrintCache(int setId) => printCache?.Invalidate(setId);
 
     private Task<GameTask?> LockTask(int id) =>
         db.Tasks.FromSqlInterpolated($"SELECT * FROM \"Tasks\" WHERE \"Id\" = {id} FOR UPDATE").SingleOrDefaultAsync();
@@ -52,6 +53,8 @@ public class WorkflowService(AppDbContext db)
             IsolationLevel.ReadCommitted, cancellationToken);
         var game = await LockGame(id, cancellationToken) ?? throw Missing("Игра");
         if (game.Status != GameStatus.Draft) throw Conflict("Правила опубликованной игры менять нельзя.");
+        if (await db.FormSets.AnyAsync(x => x.GameId == id, cancellationToken))
+            throw Conflict("После генерации комплектов правки правил игры запрещены: бланки уже могут быть напечатаны.");
         if (formRules) game.FormRules = value.Trim(); else game.Rules = value.Trim();
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -73,7 +76,10 @@ public class WorkflowService(AppDbContext db)
 
     public async Task<GameTask> CreateTask(CreateTaskRequest request)
     {
-        if (!await db.Games.AnyAsync(x => x.Id == request.GameId)) throw Missing("Игра");
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        _ = await LockGame(request.GameId, default) ?? throw Missing("Игра");
+        if (await db.FormSets.AnyAsync(x => x.GameId == request.GameId))
+            throw Conflict("После генерации комплектов добавлять задачи в игру нельзя: бланки уже могут быть напечатаны.");
         if (string.IsNullOrWhiteSpace(request.Title)) throw Bad("Название задачи обязательно.");
         var task = new GameTask
         {
@@ -83,15 +89,21 @@ public class WorkflowService(AppDbContext db)
         };
         db.Tasks.Add(task);
         await db.SaveChangesAsync();
+        await transaction.CommitAsync();
         return task;
     }
 
     public async Task<GameTask> EditTask(int id, EditTaskRequest request)
     {
-        // Блокировка строки: параллельная публикация не успеет опубликовать задачу между проверкой и записью.
+        // Сначала узнаём игру задачи, затем берём LockGame перед LockTask для единого порядка блокировок.
+        var gameId = await db.Tasks.AsNoTracking().Where(x => x.Id == id).Select(x => (int?)x.GameId).FirstOrDefaultAsync()
+            ?? throw Missing("Задача");
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        _ = await LockGame(gameId, default) ?? throw Missing("Игра");
         var task = await LockTask(id) ?? throw Missing("Задача");
         if (task.Status != TaskStatus.Draft) throw Conflict("Для редактирования сначала снимите задачу с публикации.");
+        if (await db.FormSets.AnyAsync(x => x.GameId == task.GameId))
+            throw Conflict("После генерации комплектов редактировать задачи нельзя: бланки уже могут быть напечатаны.");
         if (string.IsNullOrWhiteSpace(request.Title)) throw Bad("Название задачи обязательно.");
         task.Title = request.Title.Trim();
         task.Condition = request.Condition?.Trim() ?? "";
@@ -103,9 +115,14 @@ public class WorkflowService(AppDbContext db)
 
     public async Task<GameTask> ChangeAnswer(int id, string answer)
     {
+        var gameId = await db.Tasks.AsNoTracking().Where(x => x.Id == id).Select(x => (int?)x.GameId).FirstOrDefaultAsync()
+            ?? throw Missing("Задача");
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        _ = await LockGame(gameId, default) ?? throw Missing("Игра");
         var task = await LockTask(id) ?? throw Missing("Задача");
         if (task.Status != TaskStatus.Draft) throw Conflict("Для изменения ответа сначала снимите задачу с публикации.");
+        if (await db.FormSets.AnyAsync(x => x.GameId == task.GameId))
+            throw Conflict("После генерации комплектов менять эталонные ответы нельзя: бланки уже могут быть напечатаны.");
         task.CorrectAnswer = answer.Trim();
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
@@ -114,9 +131,14 @@ public class WorkflowService(AppDbContext db)
 
     public async Task<GameTask> PublishTask(int id)
     {
+        var gameId = await db.Tasks.AsNoTracking().Where(x => x.Id == id).Select(x => (int?)x.GameId).FirstOrDefaultAsync()
+            ?? throw Missing("Задача");
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        _ = await LockGame(gameId, default) ?? throw Missing("Игра");
         var task = await LockTask(id) ?? throw Missing("Задача");
         if (task.Status != TaskStatus.Draft) throw Conflict("Задача уже опубликована.");
+        if (await db.FormSets.AnyAsync(x => x.GameId == task.GameId))
+            throw Conflict("После генерации комплектов менять состав задач нельзя: бланки уже могут быть напечатаны.");
         if (string.IsNullOrWhiteSpace(task.Condition) || string.IsNullOrWhiteSpace(task.CorrectAnswer))
             throw Bad("Для публикации нужны условие и правильный ответ.");
         task.Status = TaskStatus.Published;
@@ -127,9 +149,14 @@ public class WorkflowService(AppDbContext db)
 
     public async Task<GameTask> UnpublishTask(int id)
     {
+        var gameId = await db.Tasks.AsNoTracking().Where(x => x.Id == id).Select(x => (int?)x.GameId).FirstOrDefaultAsync()
+            ?? throw Missing("Задача");
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        _ = await LockGame(gameId, default) ?? throw Missing("Игра");
         var task = await LockTask(id) ?? throw Missing("Задача");
         if (task.Status != TaskStatus.Published) throw Conflict("Задача уже в черновике.");
+        if (await db.FormSets.AnyAsync(x => x.GameId == task.GameId))
+            throw Conflict("После генерации комплектов снимать задачи с публикации нельзя: бланки уже могут быть напечатаны.");
         if (await db.Forms.AnyAsync(x => x.TaskId == id)) throw Conflict("Задача назначена форме; снять с публикации нельзя.");
         task.Status = TaskStatus.Draft;
         await db.SaveChangesAsync();
@@ -145,7 +172,7 @@ public class WorkflowService(AppDbContext db)
         if (teams.Distinct(StringComparer.OrdinalIgnoreCase).Count() != teams.Count)
             throw Bad("TeamId не должны повторяться.");
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-        var game = await db.Games.FindAsync(request.GameId) ?? throw Missing("Игра");
+        var game = await LockGame(request.GameId, default) ?? throw Missing("Игра");
         if (game.Status != GameStatus.Published) throw Conflict("Наборы создаются только для опубликованной игры.");
         if (await db.FormSets.AnyAsync(x => x.GameId == request.GameId))
             throw Conflict("Для игры уже созданы наборы. Список команд фиксируется одной генерацией.");
@@ -170,6 +197,7 @@ public class WorkflowService(AppDbContext db)
         db.Forms.Add(form);
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
+        InvalidatePrintCache(set.Id);
         return form;
     }
 
@@ -187,6 +215,7 @@ public class WorkflowService(AppDbContext db)
         db.Forms.Remove(form);
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
+        InvalidatePrintCache(set.Id);
     }
 
     public async Task<Form> PrepareForm(int id)
@@ -204,6 +233,7 @@ public class WorkflowService(AppDbContext db)
         form.Status = FormStatus.Prepared;
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
+        InvalidatePrintCache(set.Id);
         return form;
     }
 
@@ -219,6 +249,7 @@ public class WorkflowService(AppDbContext db)
         form.Status = FormStatus.Printed;
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
+        InvalidatePrintCache(set.Id);
         return form;
     }
 
@@ -235,6 +266,7 @@ public class WorkflowService(AppDbContext db)
         set.Status = FormSetStatus.Prepared;
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
+        InvalidatePrintCache(set.Id);
         return set;
     }
 
@@ -250,6 +282,7 @@ public class WorkflowService(AppDbContext db)
         set.Status = FormSetStatus.Printed;
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
+        InvalidatePrintCache(set.Id);
         return set;
     }
 
@@ -267,6 +300,7 @@ public class WorkflowService(AppDbContext db)
         set.Status = FormSetStatus.Issued;
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
+        InvalidatePrintCache(set.Id);
         return set;
     }
 }

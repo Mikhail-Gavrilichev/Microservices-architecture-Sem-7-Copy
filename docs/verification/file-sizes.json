@@ -4,272 +4,347 @@
   "files": [
     {
       "file": ".env.example",
-      "bytes": 752,
+      "bytes": 761,
       "limit": 1000000
     },
     {
       "file": "Event_Storming_link.txt",
-      "bytes": 404,
+      "bytes": 405,
+      "limit": 1000000
+    },
+    {
+      "file": "FINAL_COMMIT.txt",
+      "bytes": 194,
+      "limit": 1000000
+    },
+    {
+      "file": "FINAL_SHA.txt",
+      "bytes": 42,
+      "limit": 1000000
+    },
+    {
+      "file": "GAME_PUBLISH_LOCK_REPORT.md",
+      "bytes": 22996,
       "limit": 1000000
     },
     {
       "file": "PROJECT_OVERVIEW.md",
-      "bytes": 27059,
+      "bytes": 27254,
       "limit": 1000000
     },
     {
       "file": "README.md",
-      "bytes": 20479,
+      "bytes": 22277,
       "limit": 1000000
     },
     {
       "file": "checking-service/.dockerignore",
-      "bytes": 35,
+      "bytes": 40,
       "limit": 1000000
     },
     {
       "file": "checking-service/CheckingService.Tests/CheckAuthorizationTests.cs",
-      "bytes": 6768,
+      "bytes": 6884,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService.Tests/CheckingService.Tests.csproj",
-      "bytes": 669,
-      "limit": 20000
+      "bytes": 686,
+      "limit": 1000000
     },
     {
       "file": "checking-service/CheckingService.Tests/CompleteRequestTests.cs",
-      "bytes": 2944,
+      "bytes": 3010,
+      "limit": 20000
+    },
+    {
+      "file": "checking-service/CheckingService.Tests/HealthTests.cs",
+      "bytes": 1038,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService.Tests/LegacyResultsTests.cs",
-      "bytes": 10950,
+      "bytes": 11145,
+      "limit": 20000
+    },
+    {
+      "file": "checking-service/CheckingService.Tests/ManualSubmissionTests.cs",
+      "bytes": 7210,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService.Tests/PaginationTests.cs",
-      "bytes": 1690,
+      "bytes": 1727,
+      "limit": 20000
+    },
+    {
+      "file": "checking-service/CheckingService.Tests/PhotoHistoryTests.cs",
+      "bytes": 6291,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService.Tests/PhotoVersionTests.cs",
-      "bytes": 5390,
+      "bytes": 5488,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService.Tests/ProviderBudgetTests.cs",
-      "bytes": 4138,
+      "bytes": 4225,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService.Tests/QueueTests.cs",
-      "bytes": 13148,
+      "bytes": 13392,
+      "limit": 20000
+    },
+    {
+      "file": "checking-service/CheckingService.Tests/RecheckTests.cs",
+      "bytes": 9216,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService.Tests/SubmissionContractTests.cs",
-      "bytes": 9124,
+      "bytes": 9308,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService.Tests/TeamAuthorizationTests.cs",
-      "bytes": 5141,
+      "bytes": 5226,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService.Tests/TestApp.cs",
-      "bytes": 6750,
+      "bytes": 6895,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/CheckingService.csproj",
-      "bytes": 683,
-      "limit": 20000
+      "bytes": 693,
+      "limit": 1000000
     },
     {
       "file": "checking-service/CheckingService/Controllers/ChecksController.cs",
-      "bytes": 2821,
+      "bytes": 3594,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Controllers/JudgesController.cs",
-      "bytes": 1342,
+      "bytes": 1376,
+      "limit": 20000
+    },
+    {
+      "file": "checking-service/CheckingService/Controllers/ManualSubmissionsController.cs",
+      "bytes": 1357,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Controllers/ResultsController.cs",
-      "bytes": 1835,
+      "bytes": 1893,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Controllers/SubmissionsController.cs",
-      "bytes": 4546,
+      "bytes": 5739,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Data/AppDbContext.cs",
-      "bytes": 2359,
+      "bytes": 2844,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Data/Migrations/20260101000000_InitialCreate.cs",
-      "bytes": 5199,
+      "bytes": 5279,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Data/Migrations/20261119000000_FormImports.cs",
-      "bytes": 743,
+      "bytes": 763,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Data/Migrations/20261119030000_TaskPointsSnapshot.cs",
-      "bytes": 709,
+      "bytes": 733,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Data/Migrations/20261119040000_TaskPointsCaptureFlag.cs",
-      "bytes": 736,
+      "bytes": 760,
+      "limit": 20000
+    },
+    {
+      "file": "checking-service/CheckingService/Data/Migrations/20261220000000_RechecksManualPhotoHistory.cs",
+      "bytes": 3004,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Data/Migrations/AppDbContextModelSnapshot.cs",
-      "bytes": 4492,
+      "bytes": 5610,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Dockerfile",
-      "bytes": 509,
-      "limit": 20000
+      "bytes": 523,
+      "limit": 1000000
     },
     {
       "file": "checking-service/CheckingService/Models/Entities.cs",
-      "bytes": 2115,
+      "bytes": 2696,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Models/Requests.cs",
-      "bytes": 1616,
+      "bytes": 2386,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Program.cs",
-      "bytes": 4820,
+      "bytes": 5141,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Security/RequireOrganizerKeyAttribute.cs",
-      "bytes": 1647,
+      "bytes": 1688,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Security/RequireTeamAttribute.cs",
-      "bytes": 2871,
+      "bytes": 2935,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Services/CheckDispatcher.cs",
-      "bytes": 7850,
+      "bytes": 7998,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Services/CheckingWorkflow.Jury.cs",
-      "bytes": 10891,
+      "bytes": 15209,
+      "limit": 20000
+    },
+    {
+      "file": "checking-service/CheckingService/Services/CheckingWorkflow.Manual.cs",
+      "bytes": 4791,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Services/CheckingWorkflow.cs",
-      "bytes": 15231,
+      "bytes": 16755,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Services/GameFormsClient.cs",
-      "bytes": 1658,
+      "bytes": 1687,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/Services/PhotoStorage.cs",
-      "bytes": 3192,
+      "bytes": 3265,
       "limit": 20000
     },
     {
       "file": "checking-service/CheckingService/appsettings.json",
-      "bytes": 224,
+      "bytes": 237,
       "limit": 1000000
     },
     {
       "file": "checking-service/README.md",
-      "bytes": 22542,
+      "bytes": 23878,
       "limit": 1000000
     },
     {
       "file": "checking-service/docker-compose.yml",
-      "bytes": 1350,
-      "limit": 20000
+      "bytes": 1399,
+      "limit": 1000000
     },
     {
       "file": "checking-service/frontend/Dockerfile",
-      "bytes": 171,
-      "limit": 20000
+      "bytes": 175,
+      "limit": 1000000
     },
     {
       "file": "checking-service/frontend/app.js",
-      "bytes": 7850,
+      "bytes": 8629,
       "limit": 20000
     },
     {
       "file": "checking-service/frontend/checking.js",
-      "bytes": 18316,
+      "bytes": 16393,
+      "limit": 20000
+    },
+    {
+      "file": "checking-service/frontend/demo.js",
+      "bytes": 4906,
       "limit": 20000
     },
     {
       "file": "checking-service/frontend/events.js",
-      "bytes": 8847,
+      "bytes": 12003,
       "limit": 20000
     },
     {
       "file": "checking-service/frontend/index.html",
-      "bytes": 9633,
+      "bytes": 12810,
       "limit": 20000
     },
     {
       "file": "checking-service/frontend/nginx.conf",
-      "bytes": 410,
+      "bytes": 426,
       "limit": 1000000
     },
     {
       "file": "checking-service/frontend/participants.js",
-      "bytes": 9969,
+      "bytes": 12363,
+      "limit": 20000
+    },
+    {
+      "file": "checking-service/frontend/photos.js",
+      "bytes": 4088,
       "limit": 20000
     },
     {
       "file": "checking-service/frontend/styles.css",
-      "bytes": 11292,
+      "bytes": 12323,
+      "limit": 20000
+    },
+    {
+      "file": "checking-service/frontend/tests/judge-workflow.test.js",
+      "bytes": 11989,
+      "limit": 20000
+    },
+    {
+      "file": "checking-service/frontend/tests/photo-compression.test.js",
+      "bytes": 4234,
       "limit": 20000
     },
     {
       "file": "checking-service/frontend/tests/validate-dialog.test.js",
-      "bytes": 11813,
+      "bytes": 12068,
       "limit": 20000
     },
     {
       "file": "docker-compose.yml",
-      "bytes": 3404,
-      "limit": 20000
+      "bytes": 3508,
+      "limit": 1000000
     },
     {
       "file": "docs/DEPLOYMENT-REVIEW.md",
-      "bytes": 9281,
+      "bytes": 12549,
       "limit": 1000000
     },
     {
       "file": "docs/REVIEW-REPORT.md",
-      "bytes": 25000,
+      "bytes": 25450,
+      "limit": 1000000
+    },
+    {
+      "file": "docs/VARIANT-2-REPORT.md",
+      "bytes": 15924,
       "limit": 1000000
     },
     {
       "file": "docs/flow/README.md",
-      "bytes": 773,
+      "bytes": 783,
       "limit": 1000000
     },
     {
@@ -294,378 +369,503 @@
     },
     {
       "file": "docs/prompts/README.md",
-      "bytes": 1787,
+      "bytes": 2397,
       "limit": 1000000
     },
     {
       "file": "docs/prompts/original-001-025.md",
-      "bytes": 41785,
+      "bytes": 42709,
       "limit": 1000000
     },
     {
       "file": "docs/prompts/original-026-050.md",
-      "bytes": 67237,
+      "bytes": 68329,
       "limit": 1000000
     },
     {
       "file": "docs/prompts/original-051-075.md",
-      "bytes": 99577,
+      "bytes": 100765,
       "limit": 1000000
     },
     {
       "file": "docs/prompts/original-076-100.md",
-      "bytes": 74846,
+      "bytes": 76039,
       "limit": 1000000
     },
     {
       "file": "docs/prompts/original-101-125.md",
-      "bytes": 75385,
+      "bytes": 76581,
       "limit": 1000000
     },
     {
       "file": "docs/prompts/original-126-150.md",
-      "bytes": 75326,
+      "bytes": 76585,
       "limit": 1000000
     },
     {
       "file": "docs/prompts/original-151-153.md",
-      "bytes": 8247,
+      "bytes": 8382,
+      "limit": 1000000
+    },
+    {
+      "file": "docs/prompts/original-153-.md",
+      "bytes": 145366,
+      "limit": 1000000
+    },
+    {
+      "file": "docs/prompts/original-154-213.md",
+      "bytes": 149660,
       "limit": 1000000
     },
     {
       "file": "docs/prompts/original-links.md",
-      "bytes": 8456,
+      "bytes": 8538,
       "limit": 1000000
     },
     {
       "file": "docs/prompts/review-instructions.md",
-      "bytes": 36297,
+      "bytes": 36730,
       "limit": 1000000
     },
     {
       "file": "docs/verification/README.md",
-      "bytes": 3630,
+      "bytes": 3778,
       "limit": 1000000
     },
     {
       "file": "docs/verification/benchmark-results.json",
-      "bytes": 6829,
+      "bytes": 7119,
       "limit": 1000000
     },
     {
       "file": "docs/verification/benchmark.py",
-      "bytes": 5004,
-      "limit": 20000
+      "bytes": 5108,
+      "limit": 1000000
     },
     {
       "file": "docs/verification/browser-results.json",
-      "bytes": 362,
+      "bytes": 385,
       "limit": 1000000
     },
     {
       "file": "docs/verification/browser-smoke.js",
-      "bytes": 3006,
+      "bytes": 3055,
       "limit": 20000
     },
     {
       "file": "docs/verification/build-checking.log",
-      "bytes": 183,
+      "bytes": 220,
       "limit": 1000000
     },
     {
       "file": "docs/verification/build-gameforms.log",
-      "bytes": 187,
+      "bytes": 224,
       "limit": 1000000
     },
     {
       "file": "docs/verification/changed-files.txt",
-      "bytes": 3614,
+      "bytes": 2980,
       "limit": 1000000
     },
     {
       "file": "docs/verification/checking-tests.log",
-      "bytes": 842,
+      "bytes": 722,
       "limit": 1000000
     },
     {
       "file": "docs/verification/compose-validation.log",
-      "bytes": 138,
+      "bytes": 176,
       "limit": 1000000
     },
     {
       "file": "docs/verification/e2e-results.json",
-      "bytes": 2734,
+      "bytes": 2874,
       "limit": 1000000
     },
     {
       "file": "docs/verification/e2e.py",
-      "bytes": 3903,
-      "limit": 20000
+      "bytes": 3960,
+      "limit": 1000000
     },
     {
       "file": "docs/verification/file-sizes.json",
-      "bytes": 16028,
+      "bytes": 20838,
       "limit": 1000000
     },
     {
       "file": "docs/verification/frontend-tests.log",
-      "bytes": 2055,
+      "bytes": 6375,
       "limit": 1000000
     },
     {
       "file": "docs/verification/gameforms-tests.log",
-      "bytes": 853,
+      "bytes": 734,
       "limit": 1000000
     },
     {
       "file": "docs/verification/javascript-validation.log",
-      "bytes": 304,
+      "bytes": 27,
       "limit": 1000000
     },
     {
       "file": "docs/verification/material-preservation.json",
-      "bytes": 1000,
+      "bytes": 1324,
       "limit": 1000000
     },
     {
       "file": "docs/verification/plan-50-formsets.txt",
-      "bytes": 1497,
+      "bytes": 1529,
       "limit": 1000000
     },
     {
       "file": "docs/verification/plan-50-games.txt",
-      "bytes": 2760,
+      "bytes": 2824,
       "limit": 1000000
     },
     {
       "file": "docs/verification/plan-50-submissions.txt",
-      "bytes": 727,
+      "bytes": 745,
       "limit": 1000000
     },
     {
       "file": "docs/verification/plan-500-formsets.txt",
-      "bytes": 1512,
+      "bytes": 1544,
       "limit": 1000000
     },
     {
       "file": "docs/verification/plan-500-games.txt",
-      "bytes": 3328,
+      "bytes": 3399,
       "limit": 1000000
     },
     {
       "file": "docs/verification/plan-500-submissions.txt",
-      "bytes": 785,
+      "bytes": 804,
       "limit": 1000000
     },
     {
       "file": "docs/verification/replica-results.json",
-      "bytes": 392,
+      "bytes": 412,
       "limit": 1000000
     },
     {
       "file": "docs/verification/sql-50-formsets.sql",
-      "bytes": 251,
-      "limit": 20000
-    },
-    {
-      "file": "docs/verification/sql-50-games.sql",
-      "bytes": 615,
-      "limit": 20000
-    },
-    {
-      "file": "docs/verification/sql-50-submissions.sql",
-      "bytes": 343,
-      "limit": 20000
-    },
-    {
-      "file": "docs/verification/sql-500-formsets.sql",
-      "bytes": 251,
-      "limit": 20000
-    },
-    {
-      "file": "docs/verification/sql-500-games.sql",
-      "bytes": 615,
-      "limit": 20000
-    },
-    {
-      "file": "docs/verification/sql-500-submissions.sql",
-      "bytes": 343,
-      "limit": 20000
-    },
-    {
-      "file": "gameforms-service/.dockerignore",
-      "bytes": 126,
+      "bytes": 260,
       "limit": 1000000
     },
     {
+      "file": "docs/verification/sql-50-games.sql",
+      "bytes": 639,
+      "limit": 1000000
+    },
+    {
+      "file": "docs/verification/sql-50-submissions.sql",
+      "bytes": 350,
+      "limit": 1000000
+    },
+    {
+      "file": "docs/verification/sql-500-formsets.sql",
+      "bytes": 260,
+      "limit": 1000000
+    },
+    {
+      "file": "docs/verification/sql-500-games.sql",
+      "bytes": 639,
+      "limit": 1000000
+    },
+    {
+      "file": "docs/verification/sql-500-submissions.sql",
+      "bytes": 350,
+      "limit": 1000000
+    },
+    {
+      "file": "game-publish-lock.patch",
+      "bytes": 25079,
+      "limit": 1000000
+    },
+    {
+      "file": "gameforms-service/.dockerignore",
+      "bytes": 140,
+      "limit": 1000000
+    },
+    {
+      "file": "gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.EditLocks.cs",
+      "bytes": 5644,
+      "limit": 20000
+    },
+    {
+      "file": "gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.GameLockFailures.cs",
+      "bytes": 5445,
+      "limit": 20000
+    },
+    {
+      "file": "gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.GameLocks.cs",
+      "bytes": 12609,
+      "limit": 20000
+    },
+    {
       "file": "gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.Lifecycle.cs",
-      "bytes": 15080,
+      "bytes": 15382,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.Pagination.cs",
-      "bytes": 2159,
+      "bytes": 2205,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService.Tests/FormSetConcurrencyTests.cs",
-      "bytes": 16081,
+      "bytes": 16387,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService.Tests/GameFormsService.Tests.csproj",
-      "bytes": 671,
+      "bytes": 688,
+      "limit": 1000000
+    },
+    {
+      "file": "gameforms-service/GameFormsService.Tests/PrintCacheTests.cs",
+      "bytes": 783,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService/Controllers/FormSetsController.cs",
-      "bytes": 2821,
+      "bytes": 3521,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService/Controllers/FormsController.cs",
-      "bytes": 3014,
+      "bytes": 3089,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService/Controllers/GamesController.cs",
-      "bytes": 3504,
+      "bytes": 3696,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService/Controllers/TasksController.cs",
-      "bytes": 1806,
+      "bytes": 1858,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService/Data/AppDbContext.cs",
-      "bytes": 1615,
+      "bytes": 1643,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService/Data/Migrations/20260101000000_InitialCreate.cs",
-      "bytes": 4919,
+      "bytes": 5000,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService/Data/Migrations/20261119010000_FilledForms.cs",
-      "bytes": 877,
+      "bytes": 899,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService/Data/Migrations/20261119020000_RemoveFilledWork.cs",
-      "bytes": 1357,
+      "bytes": 1387,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService/Data/Migrations/AppDbContextModelSnapshot.cs",
-      "bytes": 4150,
+      "bytes": 4215,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService/Dockerfile",
-      "bytes": 505,
-      "limit": 20000
+      "bytes": 518,
+      "limit": 1000000
     },
     {
       "file": "gameforms-service/GameFormsService/GameFormsService.csproj",
-      "bytes": 655,
-      "limit": 20000
+      "bytes": 670,
+      "limit": 1000000
     },
     {
       "file": "gameforms-service/GameFormsService/Models/Entities.cs",
-      "bytes": 1829,
+      "bytes": 1882,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService/Models/Requests.cs",
-      "bytes": 901,
+      "bytes": 930,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService/Program.cs",
-      "bytes": 2724,
+      "bytes": 3207,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService/Security/RequireOrganizerKeyAttribute.cs",
-      "bytes": 1648,
+      "bytes": 1689,
+      "limit": 20000
+    },
+    {
+      "file": "gameforms-service/GameFormsService/Services/BoundedPrintCache.cs",
+      "bytes": 2028,
+      "limit": 20000
+    },
+    {
+      "file": "gameforms-service/GameFormsService/Services/PrintService.cs",
+      "bytes": 2047,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService/Services/WorkflowService.cs",
-      "bytes": 15417,
+      "bytes": 19066,
       "limit": 20000
     },
     {
       "file": "gameforms-service/GameFormsService/appsettings.json",
-      "bytes": 142,
+      "bytes": 151,
       "limit": 1000000
     },
     {
       "file": "gameforms-service/README.md",
-      "bytes": 13284,
+      "bytes": 14272,
       "limit": 1000000
     },
     {
       "file": "gameforms-service/docker-compose.yml",
-      "bytes": 1124,
-      "limit": 20000
+      "bytes": 1168,
+      "limit": 1000000
     },
     {
       "file": "gameforms-service/frontend/Dockerfile",
-      "bytes": 171,
-      "limit": 20000
+      "bytes": 175,
+      "limit": 1000000
     },
     {
       "file": "gameforms-service/frontend/app.js",
-      "bytes": 7553,
+      "bytes": 7958,
       "limit": 20000
     },
     {
       "file": "gameforms-service/frontend/benchmarks/README.md",
-      "bytes": 1957,
+      "bytes": 1990,
       "limit": 1000000
     },
     {
       "file": "gameforms-service/frontend/benchmarks/benchmark-results.json",
-      "bytes": 3818,
+      "bytes": 3992,
       "limit": 1000000
     },
     {
       "file": "gameforms-service/frontend/benchmarks/benchmark_task_loading.py",
-      "bytes": 17058,
-      "limit": 20000
+      "bytes": 17421,
+      "limit": 1000000
     },
     {
       "file": "gameforms-service/frontend/events.js",
-      "bytes": 5502,
+      "bytes": 5577,
       "limit": 20000
     },
     {
       "file": "gameforms-service/frontend/index.html",
-      "bytes": 7964,
+      "bytes": 8027,
       "limit": 20000
     },
     {
       "file": "gameforms-service/frontend/nginx.conf",
-      "bytes": 447,
+      "bytes": 468,
       "limit": 1000000
     },
     {
       "file": "gameforms-service/frontend/styles.css",
-      "bytes": 8955,
+      "bytes": 8957,
       "limit": 20000
     },
     {
       "file": "gameforms-service/frontend/tests/paginated-games.test.js",
-      "bytes": 5120,
+      "bytes": 5230,
+      "limit": 20000
+    },
+    {
+      "file": "gameforms-service/frontend/tests/print-view.test.js",
+      "bytes": 7432,
       "limit": 20000
     },
     {
       "file": "gameforms-service/frontend/views.js",
-      "bytes": 13850,
+      "bytes": 14378,
       "limit": 20000
+    },
+    {
+      "file": "verification/baseline-checking-tests.log",
+      "bytes": 1043,
+      "limit": 1000000
+    },
+    {
+      "file": "verification/baseline-gameforms-tests.log",
+      "bytes": 1055,
+      "limit": 1000000
+    },
+    {
+      "file": "verification/build-checking.log",
+      "bytes": 207,
+      "limit": 1000000
+    },
+    {
+      "file": "verification/build-gameforms.log",
+      "bytes": 211,
+      "limit": 1000000
+    },
+    {
+      "file": "verification/checking-tests.log",
+      "bytes": 562,
+      "limit": 1000000
+    },
+    {
+      "file": "verification/environment.txt",
+      "bytes": 135,
+      "limit": 1000000
+    },
+    {
+      "file": "verification/frontend-tests.log",
+      "bytes": 2100,
+      "limit": 1000000
+    },
+    {
+      "file": "verification/gameforms-tests.log",
+      "bytes": 566,
+      "limit": 1000000
+    },
+    {
+      "file": "verification/javascript-validation.log",
+      "bytes": 312,
+      "limit": 1000000
+    },
+    {
+      "file": "verification/post-commit-checks.log",
+      "bytes": 435,
+      "limit": 1000000
+    },
+    {
+      "file": "verification/pre-fix-selected-game-lock-tests.log",
+      "bytes": 3923,
+      "limit": 1000000
+    },
+    {
+      "file": "verification/preservation.json",
+      "bytes": 3659,
+      "limit": 1000000
+    },
+    {
+      "file": "verification/preservation.log",
+      "bytes": 3659,
+      "limit": 1000000
+    },
+    {
+      "file": "verification/source-and-patch-validation.log",
+      "bytes": 368,
+      "limit": 1000000
+    },
+    {
+      "file": "verification/verify_preservation.py",
+      "bytes": 8237,
+      "limit": 1000000
     }
   ]
 }

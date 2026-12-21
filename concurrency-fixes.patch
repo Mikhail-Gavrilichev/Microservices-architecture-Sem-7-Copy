@@ -1,0 +1,242 @@
+diff --git a/checking-service/CheckingService/Services/CheckingWorkflow.Jury.cs b/checking-service/CheckingService/Services/CheckingWorkflow.Jury.cs
+index ccc0cd8..057d2cc 100644
+--- a/checking-service/CheckingService/Services/CheckingWorkflow.Jury.cs
++++ b/checking-service/CheckingService/Services/CheckingWorkflow.Jury.cs
+@@ -227,17 +227,20 @@ public partial class CheckingWorkflow
+         if (string.IsNullOrWhiteSpace(moderatorComment))
+             throw Bad("Комментарий модератора обязателен для перепроверки.");
+         var comment = moderatorComment.Trim();
++        var submissionId = await db.CheckRequests.AsNoTracking()
++            .Where(c => c.Id == id).Select(c => (int?)c.SubmissionId).FirstOrDefaultAsync()
++            ?? throw Missing("Запрос на проверку");
+         CheckRequest next;
+         await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+         {
+-            var check = await db.CheckRequests.FromSqlInterpolated(
+-                $"SELECT * FROM \"CheckRequests\" WHERE \"Id\" = {id} FOR UPDATE").SingleOrDefaultAsync()
++            // Общая блокировка решения сериализует одиночную и массовую перепроверку в едином порядке.
++            var submission = await db.LockSubmission(submissionId) ?? throw Missing("Решение");
++            var check = await db.CheckRequests.SingleOrDefaultAsync(c => c.Id == id)
+                 ?? throw Missing("Запрос на проверку");
+             if (check.Status != CheckStatus.Completed)
+                 throw Conflict("Перепроверить можно только завершённую работу.");
+             if (await db.CheckRequests.AnyAsync(c => c.SubmissionId == check.SubmissionId && c.Id > check.Id))
+                 throw Conflict("Для этой работы уже создана более новая проверка.");
+-            var submission = await db.LockSubmission(check.SubmissionId) ?? throw Missing("Решение");
+             next = await RequeueCompleted(check, submission, comment);
+             await tx.CommitAsync();
+         }
+@@ -254,11 +257,15 @@ public partial class CheckingWorkflow
+         var created = new List<int>();
+         await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+         {
+-            var submissions = await db.Submissions
++            var submissionIds = await db.Submissions.AsNoTracking()
+                 .Where(s => s.TaskId == taskId && s.Status == SubmissionStatus.Completed)
+-                .OrderBy(s => s.Id).ToListAsync();
+-            foreach (var submission in submissions)
++                .OrderBy(s => s.Id)
++                .Select(s => s.Id)
++                .ToListAsync();
++            foreach (var submissionId in submissionIds)
+             {
++                var submission = await db.LockSubmission(submissionId);
++                if (submission == null || submission.Status != SubmissionStatus.Completed) continue;
+                 var latest = await db.CheckRequests.OrderByDescending(c => c.Id)
+                     .FirstOrDefaultAsync(c => c.SubmissionId == submission.Id);
+                 if (latest == null || latest.Status != CheckStatus.Completed) continue;
+diff --git a/gameforms-service/GameFormsService/Services/BoundedPrintCache.cs b/gameforms-service/GameFormsService/Services/BoundedPrintCache.cs
+index a3ce8d0..afecaa9 100644
+--- a/gameforms-service/GameFormsService/Services/BoundedPrintCache.cs
++++ b/gameforms-service/GameFormsService/Services/BoundedPrintCache.cs
+@@ -7,6 +7,9 @@ public sealed class BoundedPrintCache<T> where T : class
+     private readonly object sync = new();
+     private readonly Dictionary<int, LinkedListNode<(int Key, T Value)>> entries = new();
+     private readonly LinkedList<(int Key, T Value)> order = new();
++    private readonly Dictionary<int, long> versions = new();
++    private long nextVersion = 1;
++    private long clearVersion;
+ 
+     public BoundedPrintCache(int capacity = 128)
+     {
+@@ -19,10 +22,16 @@ public sealed class BoundedPrintCache<T> where T : class
+         get { lock (sync) return entries.Count; }
+     }
+ 
+-    public bool TryGet(int key, out T? value)
++    private long CurrentVersionUnsafe(int key) =>
++        versions.TryGetValue(key, out var version) ? version : clearVersion;
++
++    public bool TryGet(int key, out T? value) => TryGet(key, out value, out _);
++
++    public bool TryGet(int key, out T? value, out long version)
+     {
+         lock (sync)
+         {
++            version = CurrentVersionUnsafe(key);
+             if (!entries.TryGetValue(key, out var node))
+             {
+                 value = null;
+@@ -39,19 +48,35 @@ public sealed class BoundedPrintCache<T> where T : class
+     {
+         lock (sync)
+         {
+-            if (entries.TryGetValue(key, out var existing))
+-            {
+-                order.Remove(existing);
+-                entries.Remove(key);
+-            }
+-            var node = new LinkedListNode<(int Key, T Value)>((key, value));
+-            order.AddFirst(node);
+-            entries[key] = node;
+-            while (entries.Count > capacity && order.Last is { } last)
+-            {
+-                order.RemoveLast();
+-                entries.Remove(last.Value.Key);
+-            }
++            SetUnsafe(key, value);
++        }
++    }
++
++    public bool TrySet(int key, long expectedVersion, T value)
++    {
++        lock (sync)
++        {
++            if (CurrentVersionUnsafe(key) != expectedVersion)
++                return false;
++            SetUnsafe(key, value);
++            return true;
++        }
++    }
++
++    private void SetUnsafe(int key, T value)
++    {
++        if (entries.TryGetValue(key, out var existing))
++        {
++            order.Remove(existing);
++            entries.Remove(key);
++        }
++        var node = new LinkedListNode<(int Key, T Value)>((key, value));
++        order.AddFirst(node);
++        entries[key] = node;
++        while (entries.Count > capacity && order.Last is { } last)
++        {
++            order.RemoveLast();
++            entries.Remove(last.Value.Key);
+         }
+     }
+ 
+@@ -59,6 +84,7 @@ public sealed class BoundedPrintCache<T> where T : class
+     {
+         lock (sync)
+         {
++            versions[key] = nextVersion++;
+             if (!entries.Remove(key, out var node)) return;
+             order.Remove(node);
+         }
+@@ -68,6 +94,8 @@ public sealed class BoundedPrintCache<T> where T : class
+     {
+         lock (sync)
+         {
++            clearVersion = nextVersion++;
++            versions.Clear();
+             entries.Clear();
+             order.Clear();
+         }
+diff --git a/gameforms-service/GameFormsService/Services/PrintService.cs b/gameforms-service/GameFormsService/Services/PrintService.cs
+index dea1046..951cbea 100644
+--- a/gameforms-service/GameFormsService/Services/PrintService.cs
++++ b/gameforms-service/GameFormsService/Services/PrintService.cs
+@@ -25,7 +25,7 @@ public class PrintService(AppDbContext db, BoundedPrintCache<PrintableSet> cache
+ {
+     public async Task<(PrintableSet Document, bool CacheHit)> GetSet(int setId)
+     {
+-        if (cache.TryGet(setId, out var cached) && cached != null)
++        if (cache.TryGet(setId, out var cached, out var version) && cached != null)
+             return (cached, true);
+ 
+         var set = await db.FormSets.AsNoTracking()
+@@ -49,7 +49,7 @@ public class PrintService(AppDbContext db, BoundedPrintCache<PrintableSet> cache
+         var document = new PrintableSet(
+             set.Id, set.GameId, set.GameName, set.TeamId, set.Status,
+             set.Rules, set.FormRules, DateTime.UtcNow, forms);
+-        cache.Set(setId, document);
++        cache.TrySet(setId, version, document);
+         return (document, false);
+     }
+ }
+diff --git a/gameforms-service/GameFormsService/Services/WorkflowService.cs b/gameforms-service/GameFormsService/Services/WorkflowService.cs
+index 82b0cb5..6d82731 100644
+--- a/gameforms-service/GameFormsService/Services/WorkflowService.cs
++++ b/gameforms-service/GameFormsService/Services/WorkflowService.cs
+@@ -76,7 +76,8 @@ public class WorkflowService(AppDbContext db, BoundedPrintCache<PrintableSet>? p
+ 
+     public async Task<GameTask> CreateTask(CreateTaskRequest request)
+     {
+-        if (!await db.Games.AnyAsync(x => x.Id == request.GameId)) throw Missing("Игра");
++        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
++        _ = await LockGame(request.GameId, default) ?? throw Missing("Игра");
+         if (await db.FormSets.AnyAsync(x => x.GameId == request.GameId))
+             throw Conflict("После генерации комплектов добавлять задачи в игру нельзя: бланки уже могут быть напечатаны.");
+         if (string.IsNullOrWhiteSpace(request.Title)) throw Bad("Название задачи обязательно.");
+@@ -88,13 +89,17 @@ public class WorkflowService(AppDbContext db, BoundedPrintCache<PrintableSet>? p
+         };
+         db.Tasks.Add(task);
+         await db.SaveChangesAsync();
++        await transaction.CommitAsync();
+         return task;
+     }
+ 
+     public async Task<GameTask> EditTask(int id, EditTaskRequest request)
+     {
+-        // Блокировка строки: параллельная публикация не успеет опубликовать задачу между проверкой и записью.
++        // Сначала узнаём игру задачи, затем берём LockGame перед LockTask для единого порядка блокировок.
++        var gameId = await db.Tasks.AsNoTracking().Where(x => x.Id == id).Select(x => (int?)x.GameId).FirstOrDefaultAsync()
++            ?? throw Missing("Задача");
+         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
++        _ = await LockGame(gameId, default) ?? throw Missing("Игра");
+         var task = await LockTask(id) ?? throw Missing("Задача");
+         if (task.Status != TaskStatus.Draft) throw Conflict("Для редактирования сначала снимите задачу с публикации.");
+         if (await db.FormSets.AnyAsync(x => x.GameId == task.GameId))
+@@ -110,7 +115,10 @@ public class WorkflowService(AppDbContext db, BoundedPrintCache<PrintableSet>? p
+ 
+     public async Task<GameTask> ChangeAnswer(int id, string answer)
+     {
++        var gameId = await db.Tasks.AsNoTracking().Where(x => x.Id == id).Select(x => (int?)x.GameId).FirstOrDefaultAsync()
++            ?? throw Missing("Задача");
+         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
++        _ = await LockGame(gameId, default) ?? throw Missing("Игра");
+         var task = await LockTask(id) ?? throw Missing("Задача");
+         if (task.Status != TaskStatus.Draft) throw Conflict("Для изменения ответа сначала снимите задачу с публикации.");
+         if (await db.FormSets.AnyAsync(x => x.GameId == task.GameId))
+@@ -123,7 +131,10 @@ public class WorkflowService(AppDbContext db, BoundedPrintCache<PrintableSet>? p
+ 
+     public async Task<GameTask> PublishTask(int id)
+     {
++        var gameId = await db.Tasks.AsNoTracking().Where(x => x.Id == id).Select(x => (int?)x.GameId).FirstOrDefaultAsync()
++            ?? throw Missing("Задача");
+         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
++        _ = await LockGame(gameId, default) ?? throw Missing("Игра");
+         var task = await LockTask(id) ?? throw Missing("Задача");
+         if (task.Status != TaskStatus.Draft) throw Conflict("Задача уже опубликована.");
+         if (await db.FormSets.AnyAsync(x => x.GameId == task.GameId))
+@@ -138,7 +149,10 @@ public class WorkflowService(AppDbContext db, BoundedPrintCache<PrintableSet>? p
+ 
+     public async Task<GameTask> UnpublishTask(int id)
+     {
++        var gameId = await db.Tasks.AsNoTracking().Where(x => x.Id == id).Select(x => (int?)x.GameId).FirstOrDefaultAsync()
++            ?? throw Missing("Задача");
+         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
++        _ = await LockGame(gameId, default) ?? throw Missing("Игра");
+         var task = await LockTask(id) ?? throw Missing("Задача");
+         if (task.Status != TaskStatus.Published) throw Conflict("Задача уже в черновике.");
+         if (await db.FormSets.AnyAsync(x => x.GameId == task.GameId))
+@@ -158,7 +172,7 @@ public class WorkflowService(AppDbContext db, BoundedPrintCache<PrintableSet>? p
+         if (teams.Distinct(StringComparer.OrdinalIgnoreCase).Count() != teams.Count)
+             throw Bad("TeamId не должны повторяться.");
+         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+-        var game = await db.Games.FindAsync(request.GameId) ?? throw Missing("Игра");
++        var game = await LockGame(request.GameId, default) ?? throw Missing("Игра");
+         if (game.Status != GameStatus.Published) throw Conflict("Наборы создаются только для опубликованной игры.");
+         if (await db.FormSets.AnyAsync(x => x.GameId == request.GameId))
+             throw Conflict("Для игры уже созданы наборы. Список команд фиксируется одной генерацией.");

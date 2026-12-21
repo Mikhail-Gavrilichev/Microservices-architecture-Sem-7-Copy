@@ -21,7 +21,18 @@ public class Submission
     public int? PhotoFormId { get; set; }
     public string TaskCondition { get; set; } = "";
     public string CorrectAnswer { get; set; } = "";
+    public bool IsManual { get; set; }
+    public string ManualNote { get; set; } = "";
     public SubmissionStatus Status { get; set; } = SubmissionStatus.Created;
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public class SubmissionPhotoVersion
+{
+    public int Id { get; set; }
+    public int SubmissionId { get; set; }
+    public Submission Submission { get; set; } = null!;
+    public string FileName { get; set; } = "";
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
 
@@ -33,6 +44,8 @@ public class CheckRequest
     public int? JudgeId { get; set; }
     public Judge? Judge { get; set; }
     public CheckStatus Status { get; set; } = CheckStatus.Queued;
+    public string ModeratorComment { get; set; } = "";
+    public int Attempt { get; set; } = 1;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? AssignedAt { get; set; }
     public DateTime? CompletedAt { get; set; }
@@ -54,5 +67,6 @@ public class CheckResult
     public bool IsCorrect { get; set; }
     public int PointsAwarded { get; set; }
     public string Comment { get; set; } = "";
+    public bool IsSuperseded { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }

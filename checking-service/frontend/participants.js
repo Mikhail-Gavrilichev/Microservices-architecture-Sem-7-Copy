@@ -55,11 +55,17 @@ function submissionItem(sub) {
   if (sub.status === 'PhotoInvalid') {
     actions.push(`<button class="btn small" data-sub="resubmit" data-id="${sub.id}">Отправить повторно</button>`);
   }
+  const history = state.photoHistory[sub.id] || [];
+  const historyHtml = history.length
+    ? `<div class="muted">Мои последние фото (${history.length} из 3):</div>
+       <div class="item-actions">${history.map((entry) => `<img class="thumb" src="${esc(entry.preview)}" alt="Версия фото ${esc(entry.version)}" title="${esc(entry.version)}">`).join('')}</div>`
+    : '';
   return `<div class="item">
     <div class="item-head"><span class="item-title">Решение #${sub.id} · ${esc(sub.teamId)}</span><span class="badge">${esc(status)}</span></div>
     <div class="muted">Форма ${sub.formId} · задача ${sub.taskId}</div>
     <div class="item-answer">${esc(sub.answer)}</div>
     ${preview ? `<img class="thumb" src="${esc(preview)}" alt="Фотография решения">` : ''}
+    ${historyHtml}
     ${actions.length ? `<div class="item-actions">${actions.join('')}</div>` : ''}
   </div>`;
 }
@@ -71,6 +77,8 @@ function openPhotoDialog(id) {
   form.elements.submissionId.value = id;
   form.elements.photoFormId.value = sub ? sub.formId : '';
   state.pendingPhoto = null;
+  state.pendingFile = null;
+  state.photoSelectSeq += 1;
   $('#photoPreview').innerHTML = '';
   $('#photoDialog').showModal();
 }
@@ -129,7 +137,8 @@ async function loadOrganizer() {
   showView('organizer');
   updateDemoInfo();
   try {
-    const [judges, queue, results] = await Promise.all([api('/judges'), api('/checks/queue'), api('/results')]);
+    const queueUrl = state.queueTaskId ? `/checks/queue?taskId=${state.queueTaskId}` : '/checks/queue';
+    const [judges, queue, results] = await Promise.all([api('/judges'), api(queueUrl), api('/results')]);
     state.judges = judges;
     state.queue = queue;
     state.results = results;
@@ -139,7 +148,21 @@ async function loadOrganizer() {
   renderOrganizer();
 }
 
+async function recheckTask(taskId, comment) {
+  if (!taskId) throw new Error('Укажите задачу.');
+  const value = String(comment || '').trim();
+  if (!value) throw new Error('Комментарий модератора обязателен.');
+  return api('/checks/recheck-task', 'POST', { taskId: Number(taskId), moderatorComment: value });
+}
+
+async function recheckSingle(checkId, comment) {
+  const value = String(comment || '').trim();
+  if (!value) throw new Error('Комментарий модератора обязателен.');
+  return api(`/checks/${checkId}/recheck`, 'POST', { moderatorComment: value });
+}
+
 function renderOrganizer() {
+  $('#queueTaskFilter').value = state.queueTaskId ? String(state.queueTaskId) : '';
   $('#judgeInfo').textContent = state.judges.length ? `всего: ${state.judges.length}` : '';
   $('#judgeList').innerHTML = state.judges.length
     ? state.judges.map((j) => `<div class="item">
@@ -168,11 +191,19 @@ function renderOrganizer() {
 
 function queueItem(check) {
   const src = photoSrc(check.photoUrl);
+  const extra = [];
+  if (check.attempt) extra.push('попытка ' + check.attempt);
+  if (check.isManual) extra.push('ручной ввод');
+  const notes = [];
+  if (check.taskCondition) notes.push(`<div class="muted">Условие: ${esc(check.taskCondition)}</div>`);
+  if (check.moderatorComment) notes.push(`<div class="moderator-comment">Комментарий модератора: ${esc(check.moderatorComment)}</div>`);
+  if (check.manualNote) notes.push(`<div class="muted">Примечание: ${esc(check.manualNote)}</div>`);
   return `<div class="item">
     <div class="item-head"><span class="item-title">Работа #${check.id} · задача ${check.taskId}</span>
-      <span class="badge">${esc(STATUS_LABEL[check.status] || check.status)}</span></div>
+      <span class="badge">${esc(STATUS_LABEL[check.status] || check.status)}${extra.length ? ' · ' + esc(extra.join(' · ')) : ''}</span></div>
     <div class="item-answer">${esc(check.answer)}</div>
     <div class="muted">Эталон: ${esc(check.correctAnswer)}</div>
+    ${notes.join('')}
     ${src ? `<img class="thumb" data-photo-src="${esc(src)}" alt="Фотография работы">` : ''}
     <div class="item-actions">
       <button class="btn small" data-queue="assign" data-id="${check.id}">Назначить выбранному</button>
@@ -184,8 +215,9 @@ function queueItem(check) {
 function resultItem(result) {
   return `<div class="item">
     <div class="item-head"><span class="item-title">Результат #${result.id} · решение #${result.submissionId}</span>
-      <span class="badge ${result.isCorrect ? 'done' : 'bad'}">${result.isCorrect ? 'зачёт' : 'незачёт'}</span></div>
+      <span class="badge ${result.isCorrect ? 'done' : 'bad'}">${result.isCorrect ? 'зачёт' : 'незачёт'}</span>${result.isSuperseded ? ' <span class="badge">заменён</span>' : ''}</div>
     <div class="muted">${result.pointsAwarded} балл. · ${new Date(result.createdAt).toLocaleString('ru-RU')}</div>
+    ${result.isSuperseded ? '' : `<div class="item-actions"><button class="btn ghost small" data-recheck="${result.checkRequestId}">Перепроверить</button></div>`}
   </div>`;
 }
 

@@ -15,7 +15,7 @@ public class ResultsController(AppDbContext db, CheckingWorkflow workflow) : Con
     private static object View(CheckResult x) => new
     {
         x.Id, x.CheckRequestId, x.CheckRequest.SubmissionId, x.IsCorrect,
-        x.PointsAwarded, x.Comment, x.CreatedAt
+        x.PointsAwarded, x.Comment, x.IsSuperseded, x.CreatedAt
     };
 
     // Чтение возвращает сохранённые результаты как есть: без пересчёта, записи в БД и обращений к «Листку».

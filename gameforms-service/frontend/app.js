@@ -21,7 +21,7 @@ let gameLoadSequence = 0;
 let taskLoadSequence = 0;
 let setLoadSequence = 0;
 
-async function api(path, method = 'GET', body, retriedAuth = false) {
+async function apiRaw(path, method = 'GET', body, retriedAuth = false) {
   const headers = body === undefined ? {} : { 'Content-Type': 'application/json' };
   if (organizerApiKey) headers['X-Organizer-Key'] = organizerApiKey;
   const response = await fetch('/api' + path, {
@@ -34,7 +34,7 @@ async function api(path, method = 'GET', body, retriedAuth = false) {
     if (key) {
       organizerApiKey = key;
       sessionStorage.setItem('gameforms.organizerApiKey', key);
-      return api(path, method, body, true);
+      return apiRaw(path, method, body, true);
     }
   }
   if (response.status === 401 && retriedAuth) {
@@ -46,7 +46,12 @@ async function api(path, method = 'GET', body, retriedAuth = false) {
     const validation = data?.errors ? Object.values(data.errors).flat().join(' ') : '';
     throw new Error(data?.error || validation || data?.title || `Ошибка HTTP ${response.status}`);
   }
-  return data;
+  const cacheStatus = response.headers?.get ? response.headers.get('X-Print-Cache') : null;
+  return { data, cacheStatus };
+}
+
+async function api(path, method = 'GET', body) {
+  return (await apiRaw(path, method, body)).data;
 }
 
 function mergeGameOptions(games) {

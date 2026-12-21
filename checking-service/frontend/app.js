@@ -45,6 +45,8 @@ const state = {
   queue: [],
   results: [],
   myChecks: [],
+  taskFilter: null,     // фильтр работ жюри по задаче
+  queueTaskId: null,    // фильтр очереди организатора (GET /checks/queue?taskId=)
   demo: [],             // 100 тестовых работ (только localStorage)
   decisions: {},        // key работы -> 'ok' | 'bad'
   pool: [],             // работы текущей проверки
@@ -52,6 +54,9 @@ const state = {
   finished: false,
   previews: {},         // версия фото (photoPath) -> data URL только что загруженного файла
   pendingPhoto: null,   // data URL выбранного, но ещё не загруженного файла
+  pendingFile: null,    // сжатый на устройстве файл для отправки
+  photoHistory: {},     // решение -> последние 3 версии фото (только этот браузер)
+  photoSelectSeq: 0,
   serverOk: true,       // доступен ли backend (иначе работают только тестовые работы)
 };
 
@@ -170,6 +175,8 @@ function logout() {
   photoObjectUrls.clear();
   state.user = null;
   localStorage.removeItem(LS.user);
+  state.photoHistory = {};
+  try { localStorage.removeItem(PHOTO_HISTORY_KEY); } catch { /* хранилище недоступно */ }
   state.pool = [];
   state.idx = 0;
   state.finished = false;

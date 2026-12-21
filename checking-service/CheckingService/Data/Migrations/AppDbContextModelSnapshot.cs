@@ -28,9 +28,22 @@ public class AppDbContextModelSnapshot : ModelSnapshot
             b.Property<int?>("PhotoFormId").HasColumnType("integer");
             b.Property<string>("TaskCondition").IsRequired().HasColumnType("text");
             b.Property<string>("CorrectAnswer").IsRequired().HasColumnType("text");
+            b.Property<bool>("IsManual").HasColumnType("boolean");
+            b.Property<string>("ManualNote").IsRequired().HasColumnType("text");
             b.Property<SubmissionStatus>("Status").HasConversion<string>().IsRequired().HasMaxLength(30).HasColumnType("character varying(30)");
             b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
             b.HasKey("Id"); b.ToTable("Submissions");
+        });
+        m.Entity<SubmissionPhotoVersion>(b =>
+        {
+            b.Property<int>("Id").ValueGeneratedOnAdd().HasColumnType("integer").UseIdentityByDefaultColumn();
+            b.Property<int>("SubmissionId").HasColumnType("integer");
+            b.Property<string>("FileName").IsRequired().HasColumnType("text");
+            b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
+            b.HasKey("Id");
+            b.HasIndex("SubmissionId");
+            b.ToTable("SubmissionPhotoVersions");
+            b.HasOne<Submission>("Submission").WithMany().HasForeignKey("SubmissionId").OnDelete(DeleteBehavior.Restrict).IsRequired();
         });
         m.Entity<Judge>(b =>
         {
@@ -46,11 +59,13 @@ public class AppDbContextModelSnapshot : ModelSnapshot
             b.Property<int>("SubmissionId").HasColumnType("integer");
             b.Property<int?>("JudgeId").HasColumnType("integer");
             b.Property<CheckStatus>("Status").HasConversion<string>().IsRequired().HasMaxLength(30).HasColumnType("character varying(30)");
+            b.Property<string>("ModeratorComment").IsRequired().HasColumnType("text");
+            b.Property<int>("Attempt").HasColumnType("integer");
             b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
             b.Property<DateTime?>("AssignedAt").HasColumnType("timestamp with time zone");
             b.Property<DateTime?>("CompletedAt").HasColumnType("timestamp with time zone");
             b.HasKey("Id");
-            b.HasIndex("SubmissionId").IsUnique();
+            b.HasIndex("SubmissionId");
             b.HasIndex("JudgeId").IsUnique().HasFilter("\"JudgeId\" IS NOT NULL AND \"Status\" IN ('Assigned', 'Accepted', 'Escalated')");
             b.ToTable("CheckRequests");
             b.HasOne<Submission>("Submission").WithMany().HasForeignKey("SubmissionId").OnDelete(DeleteBehavior.Restrict).IsRequired();
@@ -63,6 +78,7 @@ public class AppDbContextModelSnapshot : ModelSnapshot
             b.Property<bool>("IsCorrect").HasColumnType("boolean");
             b.Property<int>("PointsAwarded").HasColumnType("integer");
             b.Property<string>("Comment").IsRequired().HasColumnType("text");
+            b.Property<bool>("IsSuperseded").HasColumnType("boolean");
             b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
             b.HasKey("Id"); b.HasIndex("CheckRequestId").IsUnique(); b.ToTable("CheckResults");
             b.HasOne<CheckRequest>("CheckRequest").WithOne().HasForeignKey<CheckResult>("CheckRequestId").OnDelete(DeleteBehavior.Restrict).IsRequired();

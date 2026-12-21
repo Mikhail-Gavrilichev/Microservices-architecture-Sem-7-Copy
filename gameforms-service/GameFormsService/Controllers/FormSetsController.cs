@@ -9,7 +9,7 @@ namespace GameFormsService.Controllers;
 
 [ApiController]
 [Route("api/formsets")]
-public class FormSetsController(AppDbContext db, WorkflowService workflow) : ControllerBase
+public class FormSetsController(AppDbContext db, WorkflowService workflow, PrintService printService) : ControllerBase
 {
     [RequireOrganizerKey]
     [HttpPost("generate")]
@@ -50,6 +50,17 @@ public class FormSetsController(AppDbContext db, WorkflowService workflow) : Con
     [RequireOrganizerKey]
     [HttpPost("{id:int}/prepare")]
     public async Task<IActionResult> Prepare(int id) => Ok(await workflow.PrepareSet(id));
+
+    // Идемпотентный документ для печати: только условия, баллы и правила, без эталонных ответов.
+    // Повторные нажатия и массовая печать берут готовый документ из LRU-кэша.
+    [RequireOrganizerKey]
+    [HttpGet("{id:int}/print")]
+    public async Task<IActionResult> Printable(int id)
+    {
+        var (document, cacheHit) = await printService.GetSet(id);
+        Response.Headers["X-Print-Cache"] = cacheHit ? "HIT" : "MISS";
+        return Ok(document);
+    }
 
     [RequireOrganizerKey]
     [HttpPost("{id:int}/print")]

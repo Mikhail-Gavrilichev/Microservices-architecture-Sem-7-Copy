@@ -1,6 +1,6 @@
 # Воспроизведение проверок
 
-Основной отчёт: `../REVIEW-REPORT.md`. JSON/SQL/планы и логи рядом — фактические результаты, не пример ожидаемых результатов.
+Основной отчёт по варианту 2: `../VARIANT-2-REPORT.md`; отчёт по предыдущей ревизии: `../REVIEW-REPORT.md`. JSON/SQL/планы и логи рядом — фактические результаты, не пример ожидаемых результатов.
 
 Для двух тестовых проектов нужен доступный PostgreSQL с правом CREATE DATABASE/DROP DATABASE. По умолчанию `Host=127.0.0.1;Port=5432;Username=postgres;Password=postgres`, либо задайте `TEST_POSTGRES`. Не направляйте тесты на общую рабочую БД: они создают и удаляют отдельные БД.
 
@@ -9,7 +9,7 @@ dotnet build checking-service/CheckingService
 dotnet build gameforms-service/GameFormsService
 dotnet test gameforms-service/GameFormsService.Tests
 dotnet test checking-service/CheckingService.Tests
-node --test checking-service/frontend/tests/ gameforms-service/frontend/tests/
+node --test checking-service/frontend/tests/*.test.js gameforms-service/frontend/tests/*.test.js
 ```
 
 `benchmark.py` — отдельный измерительный скрипт, не часть приложения. Требует Python 3/psql и уже мигрированные **изолированные** БД `bench_gameforms`/`bench_checking` на локальном PostgreSQL под postgres. Удаляет данные только в этих двух фиксированных benchmark-БД. Запустите реальные API на портах 8080/8090 с OrganizerApiKey=bench-secret, у Checking задайте GameFormsUrl=http://127.0.0.1:8080. Бюджет оставьте 5, режим Demo. Стандартные EF-логи API должны записываться соответственно в `/home/user/bench-gf.log` и `/home/user/bench-check.log`. Имена БД/порты/пути в скрипте намеренно фиксированы, чтобы не принять рабочую конфигурацию по ошибке. В другой среде сначала адаптируйте только эти параметры под отдельный стенд.
