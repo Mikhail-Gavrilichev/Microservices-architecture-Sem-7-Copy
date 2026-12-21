@@ -204,7 +204,18 @@
 
     <div class="block">
       <h3>Результаты <span class="muted" id="resultInfo"></span></h3>
+      <form id="resultSearchForm" class="inline-form">
+        <label class="field narrow">Решение №
+          <input name="submissionId" type="number" min="1" placeholder="Поиск по решению">
+        </label>
+        <button class="btn ghost" type="submit">Найти</button>
+      </form>
       <div class="list" id="resultList"></div>
+      <div class="row" id="resPagination" hidden>
+        <button type="button" class="btn ghost small" id="resPrev">Новые результаты</button>
+        <span class="muted" id="resPageInfo"></span>
+        <button type="button" class="btn ghost small" id="resNext">Старые результаты</button>
+      </div>
     </div>
   </section>
 </div>

@@ -5,6 +5,9 @@ namespace CheckingService.Services;
 /// <summary>Содержимое сохранённой фотографии и её MIME-тип.</summary>
 public record PhotoFile(byte[] Content, string ContentType);
 
+/// <summary>Файл в фотохранилище для периодической сверки с БД.</summary>
+public record ListedPhotoFile(string FileName, DateTime LastWriteUtc);
+
 /// <summary>Хранение и проверка фотографий решений: всё общение с файловой системой.</summary>
 public interface IPhotoStorage
 {
@@ -13,6 +16,7 @@ public interface IPhotoStorage
     /// <summary>Читает версию фото; null — файла нет. Физический путь наружу не передаётся.</summary>
     PhotoFile? Open(string? filename);
     void TryDelete(string? filename);
+    IReadOnlyList<ListedPhotoFile> ListFiles();
 }
 
 public class PhotoStorage(IWebHostEnvironment environment) : IPhotoStorage
@@ -45,8 +49,20 @@ public class PhotoStorage(IWebHostEnvironment environment) : IPhotoStorage
     {
         Directory.CreateDirectory(PhotoDirectory);
         var filename = $"{Guid.NewGuid():N}{extension}";
-        File.WriteAllBytes(Path.Combine(PhotoDirectory, filename), bytes);
+        // Сначала временный файл и атомарный Move: аварийное завершение во время записи
+        // оставляет только устаревший *.tmp, который периодическая сверка удалит как orphan.
+        var temporary = Path.Combine(PhotoDirectory, filename + ".tmp");
+        File.WriteAllBytes(temporary, bytes);
+        File.Move(temporary, Path.Combine(PhotoDirectory, filename));
         return filename;
+    }
+
+    public IReadOnlyList<ListedPhotoFile> ListFiles()
+    {
+        if (!Directory.Exists(PhotoDirectory)) return Array.Empty<ListedPhotoFile>();
+        return Directory.GetFiles(PhotoDirectory)
+            .Select(path => new ListedPhotoFile(Path.GetFileName(path), File.GetLastWriteTimeUtc(path)))
+            .ToList();
     }
 
     public PhotoFile? Open(string? filename)

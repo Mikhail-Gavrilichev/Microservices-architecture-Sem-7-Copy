@@ -25,8 +25,12 @@ public class PrintService(AppDbContext db, BoundedPrintCache<PrintableSet> cache
 {
     public async Task<(PrintableSet Document, bool CacheHit)> GetSet(int setId)
     {
-        if (cache.TryGet(setId, out var cached, out var version) && cached != null)
+        var hit = cache.TryGet(setId, out var cached, out var version);
+        if (hit && cached != null && await IsStillCurrent(setId, cached))
             return (cached, true);
+        // Локальный кэш живёт только в этом процессе: инвалидация на другой реплике
+        // его не чистит. Поэтому каждый HIT сверяется с общей БД (см. IsStillCurrent),
+        // а при расхождении документ пересобирается. Redis для этого не требуется.
 
         var set = await db.FormSets.AsNoTracking()
             .Where(x => x.Id == setId)
@@ -51,5 +55,30 @@ public class PrintService(AppDbContext db, BoundedPrintCache<PrintableSet> cache
             set.Rules, set.FormRules, DateTime.UtcNow, forms);
         cache.TrySet(setId, version, document);
         return (document, false);
+    }
+
+    /// <summary>
+    /// Подпись комплекта в общей БД: статус комплекта и состав/статусы форм.
+    /// Содержимое документа (правила игры, условия и баллы задач) после генерации
+    /// комплектов API не меняет — те же блокировки игры, что запрещают правки задач и правил;
+    /// изменяемыми остаются только состав, статусы форм и статус комплекта, что подпись и покрывает.
+    /// </summary>
+    private async Task<bool> IsStillCurrent(int setId, PrintableSet cached)
+    {
+        var status = await db.FormSets.AsNoTracking()
+            .Where(x => x.Id == setId)
+            .Select(x => (FormSetStatus?)x.Status)
+            .FirstOrDefaultAsync();
+        if (status == null || status.Value != cached.Status) return false;
+        var forms = await db.Forms.AsNoTracking()
+            .Where(x => x.FormSetId == setId)
+            .OrderBy(x => x.Id)
+            .Select(x => new { x.Id, x.TaskId, x.Status })
+            .ToListAsync();
+        return forms.Count == cached.Forms.Count
+            && forms.Zip(cached.Forms).All(pair =>
+                pair.First.Id == pair.Second.FormId
+                && pair.First.TaskId == pair.Second.TaskId
+                && pair.First.Status == pair.Second.Status);
     }
 }

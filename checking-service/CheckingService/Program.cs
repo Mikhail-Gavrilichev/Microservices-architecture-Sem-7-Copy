@@ -38,9 +38,25 @@ if (teamMode == "Keys")
         || entries.Select(e => e.Value).Distinct().Count() != entries.Length)
         throw new InvalidOperationException("Задайте уникальные секреты команд длиной не менее 32 символов.");
 }
+var judgeMode = builder.Configuration["JudgeAuthentication:Mode"] ?? "Demo";
+if (judgeMode is not ("Demo" or "Keys"))
+    throw new InvalidOperationException("JudgeAuthentication:Mode должен быть Demo или Keys.");
+if (judgeMode == "Keys")
+{
+    var entries = builder.Configuration.GetSection("JudgeAuthentication:Keys").GetChildren().ToArray();
+    if (entries.Length == 0
+        || entries.Any(e => !int.TryParse(e.Key, out var id) || id < 1
+            || string.IsNullOrWhiteSpace(e.Value) || e.Value.Length < 32)
+        || entries.Select(e => e.Value).Distinct().Count() != entries.Length
+        || entries.Select(e => e.Key).Distinct().Count() != entries.Length)
+        throw new InvalidOperationException(
+            "Задайте JudgeAuthentication:Keys — уникальные секреты судей длиной не менее 32 символов, ключ секции — идентификатор судьи.");
+}
 var app = builder.Build();
 if (teamMode == "Demo")
     app.Logger.LogWarning("TeamAuthentication:Mode=Demo: участнический API открыт. Только локальная демонстрация, не реальный турнир.");
+if (judgeMode == "Demo")
+    app.Logger.LogWarning("JudgeAuthentication:Mode=Demo: операции судьи принимают ключ организатора и JudgeId из запроса. Только локальная демонстрация; для турнира включите Keys и судейские ключи.");
 app.Use(async (context, next) =>
 {
     try { await next(context); }

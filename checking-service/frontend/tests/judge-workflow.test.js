@@ -69,7 +69,9 @@ function createServer() {
       const reply = (status, data) => ({ ok: status < 400, status, json: async () => data });
       if (method === 'GET' && url === '/api/judges') return reply(200, []);
       if (method === 'GET' && url.startsWith('/api/checks/queue')) return reply(200, []);
-      if (method === 'GET' && url === '/api/results') return reply(200, []);
+      if (method === 'GET' && url.startsWith('/api/results')) {
+        return reply(200, { items: [], page: 1, pageSize: 100, totalCount: 0 });
+      }
       if (method === 'POST' && url === '/api/checks/recheck-task') {
         return reply(200, { taskId: body.taskId, requeued: 2, checkIds: [11, 12] });
       }
@@ -120,7 +122,7 @@ function openTab(server) {
     FormData: FakeFormData,
     URL: { createObjectURL: () => 'blob:test', revokeObjectURL() {} },
     setTimeout: () => 0, clearTimeout: () => {},
-    encodeURIComponent, Number, String, Object, Array, JSON, Math, Date, Promise, Error, Map, Set,
+    encodeURIComponent, URLSearchParams, Number, String, Object, Array, JSON, Math, Date, Promise, Error, Map, Set,
   };
   vm.createContext(context);
   vm.runInContext(SOURCE, context);
@@ -242,4 +244,148 @@ test('организатор отправляет ручной ввод нечи
   assert.equal(entries.answer, '42');
   assert.equal(entries.note, 'Бланк повреждён водой');
   assert.equal(entries.photo, file);
+  assert.equal(typeof entries.idempotencyKey, 'string');
+  assert.ok(entries.idempotencyKey.length > 0);
+});
+
+test('выход очищает данные предыдущей команды и сессии', () => {
+  const server = createServer();
+  const tab = openTab(server);
+  tab.run(`state.user = { name: 'team-1', role: 'participant' };
+    state.submissions = [{ id: 1, teamId: 'team-1' }];
+    state.catalog = [{ formId: 101, teamId: 'team-1' }];
+    state.results = [{ id: 5 }]; state.queue = [{ id: 6 }]; state.judges = [{ id: 7 }];
+    state.myChecks = [{ id: 8 }]; state.previews = { 'v1.png': 'data:x' }; state.pendingPhoto = 'data:y'; state.pendingFile = { name: 'f' };
+    state.photoHistory = { 1: [{ version: 'v1.png' }] };
+    rebuildPool(); logout();`);
+  assert.equal(tab.run('state.user'), null);
+  assert.equal(tab.run('state.submissions.length'), 0);
+  assert.equal(tab.run('state.catalog.length'), 0);
+  assert.equal(tab.run('state.results.length'), 0);
+  assert.equal(tab.run('state.queue.length'), 0);
+  assert.equal(tab.run('state.myChecks.length'), 0);
+  assert.equal(tab.run('Object.keys(state.previews).length'), 0);
+  assert.equal(tab.run('state.pendingPhoto'), null);
+  assert.equal(tab.run('Object.keys(state.photoHistory).length'), 0);
+  assert.equal(tab.$('#subList').innerHTML, '');
+  assert.equal(tab.run("sessionStorage.getItem('verdict.teamApiKey')"), null);
+});
+
+function deferredServer() {
+  const pending = [];
+  const server = {
+    fetch(url) {
+      return new Promise((resolve) => pending.push({ url, resolve }));
+    },
+  };
+  const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
+  return { server, pending, reply };
+}
+
+test('запоздавший ответ предыдущей сессии не обновляет экран новой команды', async () => {
+  const { server, pending, reply } = deferredServer();
+  const tab = openTab(server);
+  tab.run("state.user = { name: 'team-1', role: 'participant' };");
+  const staleLoad = tab.run('loadParticipant(1)');
+  assert.equal(pending.length, 1);
+  tab.run("logout(); state.user = { name: 'team-2', role: 'participant' };");
+  const freshLoad = tab.run('loadParticipant(1)');
+  assert.equal(pending.length, 2);
+
+  pending[0].resolve(reply(200, { items: [{ id: 99, teamId: 'team-1', formId: 1, taskId: 1, answer: 'old', status: 'Created', photoPath: null }], page: 1, pageSize: 50, totalCount: 1 }));
+  await staleLoad;
+  assert.equal(tab.run('state.submissions.length'), 0);
+  assert.equal(tab.run('state.catalog.length'), 0);
+
+  pending[1].resolve(reply(200, { items: [{ id: 100, teamId: 'team-2', formId: 2, taskId: 1, answer: 'new', status: 'Created', photoPath: null }], page: 1, pageSize: 50, totalCount: 1 }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pending.length, 3);
+  assert.equal(pending[2].url, '/api/catalog/forms');
+  pending[2].resolve(reply(200, [{ formId: 2, teamId: 'team-2', gameName: 'G', taskId: 1, condition: 'C' }]));
+  await freshLoad;
+  assert.equal(tab.run('state.submissions[0].id'), 100);
+  assert.equal(tab.run('state.catalog[0].formId'), 2);
+  assert.match(tab.$('#subList').innerHTML, /Решение #100/);
+});
+
+test('ошибка загрузки после смены сессии не показывает данные предыдущей команды', async () => {
+  const { server, pending, reply } = deferredServer();
+  const tab = openTab(server);
+  tab.run(`state.user = { name: 'team-1', role: 'participant' };
+    state.submissions = [{ id: 99, teamId: 'team-1' }]; state.catalog = [{ formId: 101 }];`);
+  const staleLoad = tab.run('loadParticipant(1)');
+  tab.run("logout(); state.user = { name: 'team-2', role: 'participant' };");
+  // После logout состояние уже пусто; ошибка старого запроса не должна ничего вернуть.
+  pending[0].resolve(reply(500, { error: 'boom' }));
+  await staleLoad;
+  assert.equal(tab.run('state.submissions.length'), 0);
+  assert.equal(tab.run('state.catalog.length'), 0);
+  assert.equal(tab.$('#subList').innerHTML, '');
+});
+
+test('работа, снятая с судьи, исчезает из активного пула, завершённая история остаётся', async () => {
+  const server = createServer();
+  const tab = openTab(server);
+  const base = (id) => ({
+    id, status: 'Assigned', taskId: 5, formId: 100 + id, gameId: 1,
+    taskCondition: 'Условие', answer: 'A', correctAnswer: 'A', photoUrl: null,
+  });
+  server.fetch = async (url) => {
+    const reply = (status, data) => ({ ok: status < 400, status, json: async () => data });
+    // Сервер переназначил работу 11 другому судье и завершил работу 9: активна только 10.
+    if (url === '/api/judges/5/checks') return reply(200, [base(10)]);
+    return reply(404, { error: `unexpected ${url}` });
+  };
+  tab.run(`state.demo = []; state.decisions = { 'check-9': 'ok' }; state.judgeId = 5;
+    state.myChecks = [${JSON.stringify(base(9))}, ${JSON.stringify(base(10))}, ${JSON.stringify(base(11))}];
+    rebuildPool();`);
+  assert.equal(tab.run('state.pool.map((i) => i.key).join(",")'), 'check-9,check-10,check-11');
+  await tab.run('fetchServerWork()');
+  // 11 снята с судьи и исчезает; 9 завершена в этом браузере и сохраняется как история.
+  assert.equal(tab.run('state.pool.map((i) => i.key).join(",")'), 'check-9,check-10');
+  assert.equal(tab.run("state.allPool.some((i) => i.key === 'check-11')"), false);
+  assert.equal(tab.run('state.decisions["check-9"]'), 'ok');
+});
+
+test('организатор открывает вторую страницу результатов и нажимает перепроверку старого результата', async () => {
+  const server = createServer();
+  const tab = openTab(server);
+  const urls = [];
+  const oldest = {
+    id: 1, checkRequestId: 501, submissionId: 77, isCorrect: false,
+    pointsAwarded: 0, comment: '', isSuperseded: false, createdAt: '2026-01-01T00:00:00Z',
+  };
+  server.fetch = async (url, options = {}) => {
+    urls.push(url);
+    const reply = (status, data) => ({ ok: status < 400, status, json: async () => data });
+    if (url === '/api/judges') return reply(200, []);
+    if (url.startsWith('/api/checks/queue')) return reply(200, []);
+    if (url.startsWith('/api/results?')) {
+      const page = Number(new URLSearchParams(url.split('?')[1]).get('page') || 1);
+      return reply(200, page === 1
+        ? { items: [], page: 1, pageSize: 100, totalCount: 101 }
+        : { items: [oldest], page: 2, pageSize: 100, totalCount: 101 });
+    }
+    if (url === '/api/checks/501/recheck') return reply(200, { id: 502, status: 'Queued' });
+    if (url.startsWith('/api/results?') || url === '/api/results') return reply(200, { items: [], page: 1, pageSize: 100, totalCount: 0 });
+    return reply(404, { error: `unexpected ${url}` });
+  };
+  tab.run('state.resultsPageSize = 100;');
+  await tab.run('loadOrganizer()');
+  assert.ok(urls.some((u) => u === '/api/results?page=1&pageSize=100'));
+  assert.equal(tab.$('#resPagination').hidden, false);
+  assert.match(tab.$('#resPageInfo').textContent, /Страница 1 из 2/);
+
+  tab.$('#resNext').dispatch('click');
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(urls.some((u) => u === '/api/results?page=2&pageSize=100'));
+  assert.match(tab.$('#resultList').innerHTML, /data-recheck="501"/);
+  assert.match(tab.$('#resPageInfo').textContent, /Страница 2 из 2/);
+
+  // Поиск по решению уходит на сервер и сбрасывает страницу.
+  const searchForm = tab.$('#resultSearchForm');
+  searchForm.elements.submissionId.value = '77';
+  await searchForm.dispatch('submit');
+  assert.ok(urls.some((u) => u.includes('submissionId=77') && u.includes('page=1')));
 });

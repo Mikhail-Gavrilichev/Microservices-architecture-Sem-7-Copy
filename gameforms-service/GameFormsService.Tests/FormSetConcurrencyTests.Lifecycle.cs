@@ -300,3 +300,45 @@ public partial class FormSetConcurrencyTests
         Assert.Equal("Issued", (await ReadSet(setId)).SetStatus);
     }
 }
+
+public partial class FormSetConcurrencyTests
+{
+    [Fact]
+    public async Task IssuedForms_AreFilteredByTeamGameAndTask_InDatabaseQuery()
+    {
+        var game = await Post("/api/games", new { name = "Каталог", description = "" });
+        var gameId = game.GetProperty("id").GetInt32();
+        await Post($"/api/games/{gameId}/publish");
+        var firstTask = await PublishedTask(gameId, "T1");
+        var secondTask = await PublishedTask(gameId, "T2");
+        var sets = await Post("/api/formsets/generate",
+            new { gameId, teamIds = new[] { "team-1", "team-2" } }, HttpStatusCode.Created);
+        var setIds = sets.EnumerateArray().Select(x => x.GetProperty("id").GetInt32()).ToArray();
+        foreach (var setId in setIds)
+        {
+            await Post("/api/forms", new { formSetId = setId, taskId = firstTask }, HttpStatusCode.Created);
+            await Post("/api/forms", new { formSetId = setId, taskId = secondTask }, HttpStatusCode.Created);
+            await Post($"/api/formsets/{setId}/prepare");
+            await Post($"/api/formsets/{setId}/print");
+        }
+
+        await Post($"/api/formsets/{setIds[0]}/issue");
+        var onlyFirstTeam = await Get("/api/forms/issued?teamId=team-1");
+        Assert.Equal(2, onlyFirstTeam.GetArrayLength());
+
+        // Выдача форм второй команды не увеличивает ответ первой команды.
+        await Post($"/api/formsets/{setIds[1]}/issue");
+        var team1 = await Get("/api/forms/issued?teamId=team-1");
+        Assert.Equal(2, team1.GetArrayLength());
+        Assert.All(team1.EnumerateArray(), f => Assert.Equal("team-1", f.GetProperty("teamId").GetString()));
+
+        var team1Task = await Get($"/api/forms/issued?teamId=team-1&taskId={secondTask}");
+        Assert.Single(team1Task.EnumerateArray());
+        Assert.Equal(secondTask, team1Task.EnumerateArray().First().GetProperty("taskId").GetInt32());
+
+        var wrongGame = await Get("/api/forms/issued?teamId=team-1&gameId=999999");
+        Assert.Equal(0, wrongGame.GetArrayLength());
+        var byGame = await Get($"/api/forms/issued?gameId={gameId}");
+        Assert.Equal(4, byGame.GetArrayLength());
+    }
+}

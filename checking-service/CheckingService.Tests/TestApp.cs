@@ -27,6 +27,9 @@ public sealed class TestApp : IAsyncDisposable
 
     public string ConnectionString { get; private set; } = "";
 
+    /// <summary>Каталог тестового приложения; фотохранилище расположено в photos/ внутри него.</summary>
+    public string ContentRoot => contentRoot;
+
     public static async Task<TestApp> CreateDatabase()
     {
         var app = new TestApp();

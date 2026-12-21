@@ -1,14 +1,20 @@
 async function loadParticipant(page = state.submissionPage) {
+  const generation = state.sessionGeneration;
+  const isCurrent = () => generation === state.sessionGeneration;
   showView('participant');
   try {
     const result = await api(`/submissions?page=${page}&pageSize=${state.submissionPageSize}`);
+    if (!isCurrent()) return; // ответ предыдущей сессии: не применяем к новой
     state.submissions = result.items;
     state.submissionPage = result.page;
     state.submissionTotal = result.totalCount;
     state.catalog = await api('/catalog/forms');
+    if (!isCurrent()) return;
   } catch (error) {
+    if (!isCurrent()) return;
     toast('Сервер недоступен: ' + error.message, true);
   }
+  if (!isCurrent()) return;
   renderCatalog();
   renderSubmissions();
 }
@@ -134,18 +140,40 @@ function openResubmitDialog(id) {
    ===================================================================== */
 
 async function loadOrganizer() {
+  const generation = state.sessionGeneration;
+  const isCurrent = () => generation === state.sessionGeneration;
   showView('organizer');
   updateDemoInfo();
   try {
     const queueUrl = state.queueTaskId ? `/checks/queue?taskId=${state.queueTaskId}` : '/checks/queue';
-    const [judges, queue, results] = await Promise.all([api('/judges'), api(queueUrl), api('/results')]);
+    const resultsParams = new URLSearchParams({
+      page: String(state.resultsPage), pageSize: String(state.resultsPageSize),
+    });
+    if (state.resultsSubmissionId) resultsParams.set('submissionId', String(state.resultsSubmissionId));
+    const [judges, queue, resultsResponse] = await Promise.all([
+      api('/judges'), api(queueUrl), api(`/results?${resultsParams}`)]);
+    if (!isCurrent()) return;
     state.judges = judges;
     state.queue = queue;
-    state.results = results;
+    if (Array.isArray(resultsResponse)) {
+      state.results = resultsResponse;
+      state.resultsTotal = resultsResponse.length;
+    } else {
+      state.results = resultsResponse.items || [];
+      state.resultsPage = resultsResponse.page ?? state.resultsPage;
+      state.resultsTotal = resultsResponse.totalCount ?? state.results.length;
+    }
   } catch (error) {
+    if (!isCurrent()) return;
     toast('Сервер недоступен: ' + error.message, true);
   }
+  if (!isCurrent()) return;
   renderOrganizer();
+}
+
+async function loadResultsPage(delta) {
+  state.resultsPage = Math.max(1, state.resultsPage + delta);
+  await loadOrganizer();
 }
 
 async function recheckTask(taskId, comment) {
@@ -183,10 +211,17 @@ function renderOrganizer() {
     setProtectedPhoto(img, img.dataset.photoSrc).catch(() => { img.hidden = true; });
   });
 
-  $('#resultInfo').textContent = state.results.length ? `всего: ${state.results.length}` : '';
+  $('#resultInfo').textContent = state.resultsTotal ? `всего: ${state.resultsTotal}` : '';
   $('#resultList').innerHTML = state.results.length
-    ? state.results.slice(0, 100).map(resultItem).join('')
+    ? state.results.map(resultItem).join('')
     : '<p class="muted">Результатов пока нет.</p>';
+  const resultsPageCount = Math.max(1, Math.ceil((state.resultsTotal || 0) / state.resultsPageSize));
+  const pagination = $('#resPagination');
+  if (pagination) pagination.hidden = state.resultsTotal <= state.resultsPageSize;
+  const prev = $('#resPrev'); if (prev) prev.disabled = state.resultsPage <= 1;
+  const next = $('#resNext'); if (next) next.disabled = state.resultsPage >= resultsPageCount;
+  const info = $('#resPageInfo');
+  if (info) info.textContent = `Страница ${state.resultsPage} из ${resultsPageCount}`;
 }
 
 function queueItem(check) {

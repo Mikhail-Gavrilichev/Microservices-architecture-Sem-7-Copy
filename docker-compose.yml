@@ -74,6 +74,7 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       TeamAuthentication__Mode: ${TEAM_AUTH_MODE:-Demo}
+      JudgeAuthentication__Mode: ${JUDGE_AUTH_MODE:-Demo}
       GameFormsTimeoutSeconds: ${GAMEFORMS_TIMEOUT_SECONDS:-5}
       GameFormsUrl: ${GAMEFORMS_URL:-http://gameforms-backend:8080}
       ConnectionStrings__Default: "Host=checking-db;Port=5432;Database=checking_db;Username=checking_user;Password=${CHECKING_DB_PASSWORD:-checking_dev_password}"

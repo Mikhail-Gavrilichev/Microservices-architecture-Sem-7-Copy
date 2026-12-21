@@ -69,7 +69,9 @@ function createServer() {
       const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
       if (method === 'GET' && (url === '/api/checks/9/photo' || url.startsWith('/api/submissions/1/photo?version='))) {
         server.photoRequests.push({ url, headers: options.headers || {} });
-        if (options.headers?.['X-Organizer-Key'] !== 'organizer-test-key') return reply(401, { error: 'unauthorized' });
+        const auth = options.headers || {};
+        if (auth.Authorization !== 'Bearer team-test-key' && auth['X-Judge-Key'] !== 'judge-test-key'
+          && auth['X-Organizer-Key'] !== 'organizer-test-key') return reply(401, { error: 'unauthorized' });
         return { ...reply(200, {}), blob: async () => ({ type: 'image/jpeg' }) };
       }
       if (method === 'GET' && url.startsWith('/api/submissions?')) {
@@ -112,6 +114,7 @@ function openTab(server, organizerKey = '') {
   };
   const storage = new Map();
   if (organizerKey) storage.set('session:verdict.organizerApiKey', organizerKey);
+  storage.set('session:verdict.teamApiKey', 'team-test-key');
   let objectUrlIndex = 0;
   const context = {
     document,
@@ -137,6 +140,8 @@ function openTab(server, organizerKey = '') {
   };
   vm.createContext(context);
   vm.runInContext(SOURCE, context);
+  // Реальная роль вкладки: участник со своим командным ключом (не ключом организатора).
+  vm.runInContext("state.user = { name: 'team-1', role: 'participant' }; teamApiKey = 'team-test-key';", context);
   const $ = (selector) => document.querySelector(selector);
   return {
     $,
@@ -176,7 +181,7 @@ test('защищённое фото загружается с ключом че�
   const button = wrap.children[0];
   const image = button.children[0];
   assert.equal(server.photoRequests.length, 1);
-  assert.equal(server.photoRequests[0].headers['X-Organizer-Key'], 'organizer-test-key');
+  assert.equal(server.photoRequests[0].headers.Authorization, 'Bearer team-test-key');
   assert.match(image.src, /^blob:authorized-photo-/);
 
   await button.dispatch('click');

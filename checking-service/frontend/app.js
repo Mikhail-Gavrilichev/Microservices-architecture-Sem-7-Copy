@@ -3,7 +3,7 @@
 /* =====================================================================
    Вердикт — рабочее место жюри.
    Одна работа = один экран: ответ участника, эталон, две кнопки.
-   Имя и роль — локальный выбор экрана; сервер отдельно проверяет секрет команды или организатора.
+   Имя и роль — локальный выбор экрана; сервер отдельно проверяет секрет команды, ключ судьи или ключ организатора.
    ===================================================================== */
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -44,6 +44,10 @@ const state = {
   submissionTotal: 0,
   queue: [],
   results: [],
+  resultsPage: 1,
+  resultsPageSize: 100,
+  resultsTotal: 0,
+  resultsSubmissionId: null,
   myChecks: [],
   taskFilter: null,     // фильтр работ жюри по задаче
   queueTaskId: null,    // фильтр очереди организатора (GET /checks/queue?taskId=)
@@ -58,6 +62,7 @@ const state = {
   photoHistory: {},     // решение -> последние 3 версии фото (только этот браузер)
   photoSelectSeq: 0,
   serverOk: true,       // доступен ли backend (иначе работают только тестовые работы)
+  sessionGeneration: 0, // поколение сессии: ответы загрузок применяются только к своей сессии
 };
 
 /* --------------------------------------------------------------- утилиты */
@@ -83,17 +88,37 @@ const writeLS = (key, value) => {
 
 let organizerApiKey = sessionStorage.getItem('verdict.organizerApiKey') || '';
 let organizerKeyPrompt = null;
+let judgeApiKey = sessionStorage.getItem('verdict.judgeApiKey') || '';
+let judgeKeyPrompt = null;
 let teamApiKey = sessionStorage.getItem('verdict.teamApiKey') || '';
 let teamKeyPrompt = null;
 const photoObjectUrls = new Map();
 
+// Роли не смешиваются: участник — ключ команды, судья — собственный ключ судьи,
+// организатор — ключ организатора. Ключ организатора не используется для входа жюри.
+function credentialKind() {
+  const role = state.user?.role;
+  if (role === 'participant') return 'team';
+  if (role === 'organizer') return 'organizer';
+  return 'judge';
+}
+
 async function authorizedFetch(url, options = {}, retriedAuth = false) {
   const headers = { ...(options.headers || {}) };
-  const participant = state.user?.role === 'participant';
-  if (participant && teamApiKey) headers.Authorization = `Bearer ${teamApiKey}`;
-  if (!participant && organizerApiKey) headers['X-Organizer-Key'] = organizerApiKey;
+  const kind = credentialKind();
+  if (kind === 'team' && teamApiKey) headers.Authorization = `Bearer ${teamApiKey}`;
+  if (kind === 'organizer' && organizerApiKey) headers['X-Organizer-Key'] = organizerApiKey;
+  if (kind === 'judge' && judgeApiKey) headers['X-Judge-Key'] = judgeApiKey;
   const response = await fetch(url, { ...options, headers });
-  if (response.status === 401 && participant && !retriedAuth) {
+  if (response.status !== 401 || retriedAuth) {
+    if (response.status === 401 && retriedAuth) {
+      if (kind === 'team') { teamApiKey = ''; sessionStorage.removeItem('verdict.teamApiKey'); }
+      if (kind === 'organizer') { organizerApiKey = ''; sessionStorage.removeItem('verdict.organizerApiKey'); }
+      if (kind === 'judge') { judgeApiKey = ''; sessionStorage.removeItem('verdict.judgeApiKey'); }
+    }
+    return response;
+  }
+  if (kind === 'team') {
     if (!teamKeyPrompt) teamKeyPrompt = Promise.resolve(window.prompt('Введите выданный организатором секретный ключ команды.'));
     const key = await teamKeyPrompt;
     teamKeyPrompt = null;
@@ -104,8 +129,8 @@ async function authorizedFetch(url, options = {}, retriedAuth = false) {
     }
     return response;
   }
-  if (response.status === 401 && !participant && !retriedAuth) {
-    if (!organizerKeyPrompt) organizerKeyPrompt = Promise.resolve(window.prompt('Введите ключ организатора для доступа к операциям жюри.'));
+  if (kind === 'organizer') {
+    if (!organizerKeyPrompt) organizerKeyPrompt = Promise.resolve(window.prompt('Введите ключ организатора.'));
     const key = organizerApiKey || await organizerKeyPrompt;
     organizerKeyPrompt = null;
     if (key) {
@@ -113,14 +138,16 @@ async function authorizedFetch(url, options = {}, retriedAuth = false) {
       sessionStorage.setItem('verdict.organizerApiKey', key);
       return authorizedFetch(url, options, true);
     }
+    return response;
   }
-  if (response.status === 401 && participant && retriedAuth) {
-    teamApiKey = '';
-    sessionStorage.removeItem('verdict.teamApiKey');
-  }
-  if (response.status === 401 && !participant && retriedAuth) {
-    organizerApiKey = '';
-    sessionStorage.removeItem('verdict.organizerApiKey');
+  // Жюри: только собственный ключ судьи, сервер сам определяет идентификатор судьи.
+  if (!judgeKeyPrompt) judgeKeyPrompt = Promise.resolve(window.prompt('Введите выданный организатором ключ судьи.'));
+  const judgeKey = judgeApiKey || await judgeKeyPrompt;
+  judgeKeyPrompt = null;
+  if (judgeKey) {
+    judgeApiKey = judgeKey;
+    sessionStorage.setItem('verdict.judgeApiKey', judgeKey);
+    return authorizedFetch(url, options, true);
   }
   return response;
 }
@@ -145,10 +172,13 @@ async function api(path, method = 'GET', body) {
 async function protectedPhotoUrl(src) {
   if (/^(data:|blob:)/i.test(src)) return src;
   if (photoObjectUrls.has(src)) return photoObjectUrls.get(src);
+  const generation = state.sessionGeneration;
   const response = await authorizedFetch(src);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const objectUrl = URL.createObjectURL(await response.blob());
-  photoObjectUrls.set(src, objectUrl);
+  // Запоздавший ответ предыдущей сессии не должен попадать в кэш новой сессии.
+  if (generation === state.sessionGeneration) photoObjectUrls.set(src, objectUrl);
+  else URL.revokeObjectURL(objectUrl);
   return objectUrl;
 }
 
@@ -160,7 +190,55 @@ async function setProtectedPhoto(img, src) {
 
 /* --------------------------------------------------------------- вход */
 
+/* Полная очистка данных предыдущей сессии: списки, каталог, выбранная работа,
+   предпросмотры фото и связанные элементы интерфейса. Ключи сессии чистятся отдельно в logout. */
+function clearSessionData() {
+  for (const url of photoObjectUrls.values()) URL.revokeObjectURL(url);
+  photoObjectUrls.clear();
+  state.submissions = [];
+  state.submissionPage = 1;
+  state.submissionTotal = 0;
+  state.catalog = [];
+  state.results = [];
+  state.resultsPage = 1;
+  state.resultsTotal = 0;
+  state.resultsSubmissionId = null;
+  state.queue = [];
+  state.judges = [];
+  state.myChecks = [];
+  state.pool = [];
+  state.allPool = [];
+  state.idx = 0;
+  state.finished = false;
+  state.judgeId = null;
+  state.taskFilter = null;
+  state.queueTaskId = null;
+  state.previews = {};
+  state.pendingPhoto = null;
+  state.pendingFile = null;
+  state.photoHistory = {};
+  try { localStorage.removeItem(PHOTO_HISTORY_KEY); } catch { /* хранилище недоступно */ }
+  const setHtml = (selector, value) => { const el = $(selector); if (el) el.innerHTML = value; };
+  const setText = (selector, value) => { const el = $(selector); if (el) el.textContent = value; };
+  setHtml('#subList', '');
+  setText('#subCount', '');
+  setText('#catalogHint', '');
+  setHtml('#resultList', '');
+  setText('#resultInfo', '');
+  setHtml('#queueList', '');
+  setText('#queueInfo', '');
+  setHtml('#judgeList', '');
+  setText('#judgeInfo', '');
+  setHtml('#assignJudge', '');
+  const submitForm = $('#submitForm');
+  if (submitForm?.elements?.catalog) submitForm.elements.catalog.innerHTML = '';
+  if (submitForm?.elements?.teamId) submitForm.elements.teamId.value = '';
+}
+
 function startSession(user) {
+  // Новая сессия не наследует состояние предыдущей, а её запоздавшие загрузки игнорируются.
+  state.sessionGeneration += 1;
+  clearSessionData();
   state.user = user;
   writeLS(LS.user, user);
   writeLS(LS.lastName, user.name);
@@ -169,18 +247,16 @@ function startSession(user) {
 
 function logout() {
   const previousName = state.user?.name || '';
+  state.sessionGeneration += 1;
   teamApiKey = '';
   sessionStorage.removeItem('verdict.teamApiKey');
-  for (const url of photoObjectUrls.values()) URL.revokeObjectURL(url);
-  photoObjectUrls.clear();
+  organizerApiKey = '';
+  sessionStorage.removeItem('verdict.organizerApiKey');
+  judgeApiKey = '';
+  sessionStorage.removeItem('verdict.judgeApiKey');
+  clearSessionData();
   state.user = null;
   localStorage.removeItem(LS.user);
-  state.photoHistory = {};
-  try { localStorage.removeItem(PHOTO_HISTORY_KEY); } catch { /* хранилище недоступно */ }
-  state.pool = [];
-  state.idx = 0;
-  state.finished = false;
-  state.judgeId = null;
   $('#appView').hidden = true;
   $('#loginView').hidden = false;
   const form = $('#loginForm');

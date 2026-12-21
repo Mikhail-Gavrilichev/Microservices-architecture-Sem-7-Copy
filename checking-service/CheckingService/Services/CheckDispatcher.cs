@@ -143,6 +143,22 @@ public class QueueRecoveryService(IServiceScopeFactory scopes, IConfiguration co
                 // Заявки остаются в БД без изменений; следующий проход повторит назначение.
                 logger.LogError(ex, "Не удалось возобновить назначение очереди жюри.");
             }
+            try
+            {
+                // Тот же периодический проход сверяет файлы фотографий с записями БД:
+                // аварийное завершение между записью файла и commit оставляет orphan-файл.
+                using var scope = scopes.CreateScope();
+                var grace = TimeSpan.FromMinutes(Math.Max(0,
+                    configuration.GetValue("PhotoCleanupGraceMinutes", 10.0)));
+                var deleted = await scope.ServiceProvider.GetRequiredService<CheckingWorkflow>()
+                    .CleanupOrphanPhotos(grace, stoppingToken);
+                if (deleted > 0)
+                    logger.LogInformation("Сверка фотографий: удалено незакоммиченных файлов {Count}.", deleted);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "Не удалось выполнить сверку файлов фотографий с БД.");
+            }
         } while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 }

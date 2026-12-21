@@ -1,4 +1,6 @@
 async function loadCheck() {
+  const generation = state.sessionGeneration;
+  const isCurrent = () => generation === state.sessionGeneration;
   showView('check');
   state.myChecks = [];
   state.queue = [];
@@ -9,17 +11,31 @@ async function loadCheck() {
   renderCheck();
 
   try {
-    state.judges = await api('/judges');
-    const role = state.user.role === 'senior' ? 'SeniorJudge' : 'Judge';
-    const name = state.user.name.trim().toLowerCase();
-    const judge = state.judges.find((j) => j.role === role && j.name.trim().toLowerCase() === name);
-    state.judgeId = judge ? judge.id : null;
+    // В турнирном режиме идентификатор судьи определяет сервер по его ключу (/judges/me).
+    // Совпадение по имени остаётся только демонстрационным fallback режима Demo.
+    let me = null;
+    try { me = await api('/judges/me'); } catch { me = null; }
+    if (!isCurrent()) return;
+    if (me && me.id) {
+      state.judgeId = me.id;
+      state.judges = [me];
+    } else {
+      state.judges = await api('/judges');
+      if (!isCurrent()) return;
+      const role = state.user.role === 'senior' ? 'SeniorJudge' : 'Judge';
+      const name = state.user.name.trim().toLowerCase();
+      const judge = state.judges.find((j) => j.role === role && j.name.trim().toLowerCase() === name);
+      state.judgeId = judge ? judge.id : null;
+    }
     state.serverOk = true;
+    if (!isCurrent()) return;
     if (state.judgeId) await fetchServerWork();
   } catch (error) {
+    if (!isCurrent()) return;
     state.serverOk = false;
     toast('Сервер недоступен: ' + error.message, true);
   }
+  if (!isCurrent()) return;
   renderJudgeNotice();
   renderCheck();
 }
@@ -27,11 +43,14 @@ async function loadCheck() {
 /* Обе роли получают только собственные назначения. */
 async function fetchServerWork() {
   if (!state.judgeId) return 0;
+  const generation = state.sessionGeneration;
   const checks = await api(`/judges/${state.judgeId}/checks`);
+  if (generation !== state.sessionGeneration) return 0;
   state.myChecks = checks.filter((c) => c.status !== 'Completed' && c.status !== 'Declined');
   state.queue = [];
   // Назначение выполняет backend; свободная очередь доступна организатору.
-  return mergeServerItems();
+  // Ответ сервера об активном пуле authoritative: снятые работы исчезают из списка.
+  return mergeServerItems(true);
 }
 
 function checkToItem(check) {
@@ -68,9 +87,17 @@ function applyTaskFilter() {
   if (state.idx >= state.pool.length) state.idx = Math.max(0, state.pool.length - 1);
 }
 
-/* Добавляет новые серверные работы в пул, сохраняя уже показанные (и проверенные). */
-function mergeServerItems() {
+/* Добавляет новые серверные работы в пул, сохраняя уже показанные (и проверенные).
+   При authoritative-обновлении серверный список сверяется целиком: работа, которая больше
+   не назначена этому судье и не завершена локально, удаляется из активного пула.
+   История завершённых в этом браузере проверок (decisions) не удаляется. */
+function mergeServerItems(authoritative = false) {
   if (!Array.isArray(state.allPool)) state.allPool = [];
+  if (authoritative) {
+    const assignedKeys = new Set(serverItems().map((item) => item.key));
+    state.allPool = state.allPool.filter((item) =>
+      item.kind !== 'server' || assignedKeys.has(item.key) || state.decisions[item.key]);
+  }
   const index = new Map(state.allPool.map((item, at) => [item.key, at]));
   let added = 0;
   for (const item of serverItems()) {

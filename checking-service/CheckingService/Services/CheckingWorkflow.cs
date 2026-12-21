@@ -20,6 +20,11 @@ public partial class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGa
     private static BusinessException Missing(string name) => new(404, $"{name} не найден(а).");
     private static BusinessException Conflict(string message) => new(409, message);
 
+    // Ресурсоёмкое декодирование фото ограничиваем числом параллельных операций в процессе:
+    // растр на 25 млн пикселей — это десятки МБ, и без лимита параллельные загрузки
+    // создавали бы неконтролируемую нагрузку. Очереди и инфраструктуры ради этого не вводим.
+    private static readonly SemaphoreSlim PhotoDecodeGate = new(2, 2);
+
     // Диспетчер вызывается уже после commit основной операции. Если он исчерпал повторы,
     // возвращать ошибку клиенту нельзя: операция зафиксирована. Ошибка логируется, а очередь
     // возобновляет QueueRecoveryService.
@@ -49,7 +54,9 @@ public partial class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGa
         PhotoUrl = c.Submission.PhotoPath == null ? null : $"/api/checks/{c.Id}/photo"
     };
 
-    public Task<IssuedForm[]> IssuedForms(int? id = null, CancellationToken cancellationToken = default) => forms.IssuedForms(id, cancellationToken);
+    public Task<IssuedForm[]> IssuedForms(int? id = null, string? teamId = null, int? gameId = null,
+        int? taskId = null, CancellationToken cancellationToken = default) =>
+        forms.IssuedForms(id, teamId, gameId, taskId, cancellationToken);
 
     public async Task<int> TaskPointsForTask(int taskId)
     {
@@ -103,7 +110,7 @@ public partial class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGa
                 return existing;
             throw Conflict("Решение по этой форме уже существует с другими данными.");
         }
-        var form = (await IssuedForms(input.FormId, cancellationToken)).SingleOrDefault();
+        var form = (await IssuedForms(input.FormId, input.TeamId.Trim(), input.GameId, input.TaskId, cancellationToken)).SingleOrDefault();
         if (form == null || form.GameId != input.GameId || form.TaskId != input.TaskId || form.TeamId != input.TeamId.Trim())
             throw Bad("Форма не выдана указанной команде, игре или задаче.");
         var task = await forms.GetTask(form.TaskId, cancellationToken);
@@ -122,6 +129,67 @@ public partial class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGa
 
     public async Task<Submission> UploadPhoto(int id, UploadPhotoRequest input)
     {
+        // Фаза 1 (без блокировки строки и транзакции): предварительный просмотр, чтение файла
+        // и декодирование изображения под PhotoDecodeGate. Раньше это выполнялось при открытой
+        // транзакции и заблокированной строке решения, удерживая их на всё время декодирования.
+        // Нарушения, помечающие фото как недействительное, только запоминаются: фактическая
+        // пометка выполняется в фазе 2 после повторной проверки состояния под блокировкой,
+        // поэтому семантика ответов и переходов статусов прежние.
+        var peek = await db.Submissions.AsNoTracking().Where(s => s.Id == id)
+            .Select(s => new { s.FormId }).FirstOrDefaultAsync() ?? throw Missing("Решение");
+        string? rejectMessage = null;
+        var rejectMarksInvalid = true;
+        byte[]? bytes = null;
+        var extension = "";
+        if (input.PhotoFormId != peek.FormId)
+        {
+            rejectMessage = "Указанный на фотографии FormId не соответствует форме решения.";
+        }
+        else if (input.File == null)
+        {
+            rejectMessage = "Передайте файл фотографии.";
+            rejectMarksInvalid = false; // как и раньше: отсутствие файла не помечает решение
+        }
+        else if (input.File.Length is < 1 or > 8_000_000)
+        {
+            rejectMessage = "Размер фотографии должен быть от 1 байта до 8 МБ.";
+        }
+        else
+        {
+            extension = Path.GetExtension(input.File.FileName).ToLowerInvariant();
+            if (extension is not (".jpg" or ".jpeg" or ".png"))
+            {
+                rejectMessage = "Допустимы только JPEG и PNG.";
+            }
+            else
+            {
+                await using var source = input.File.OpenReadStream();
+                using var buffer = new MemoryStream();
+                await source.CopyToAsync(buffer);
+                bytes = buffer.ToArray();
+                await PhotoDecodeGate.WaitAsync();
+                try
+                {
+                    if (!photos.IsValid(bytes, extension))
+                        rejectMessage = "Файл повреждён или его формат не совпадает с расширением JPEG/PNG.";
+                }
+                catch (BusinessException ex)
+                {
+                    rejectMessage = ex.Message;
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    rejectMessage = "Фотографию не удалось открыть как изображение JPEG/PNG.";
+                }
+                finally
+                {
+                    PhotoDecodeGate.Release();
+                }
+            }
+        }
+
+        // Фаза 2 (под блокировкой): актуальное состояние проверяется заново — оно могло
+        // измениться, пока шло декодирование в фазе 1.
         Submission submission;
         string? previous;
         var obsoleteFiles = new List<string>();
@@ -130,57 +198,19 @@ public partial class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGa
             submission = await db.LockSubmission(id) ?? throw Missing("Решение");
             if (submission.Status is not (SubmissionStatus.Created or SubmissionStatus.PhotoInvalid or SubmissionStatus.PhotoAttached))
                 throw Conflict("Фотографию можно заменить только до принятия решения на проверку.");
-            if (input.PhotoFormId != submission.FormId)
+            if (rejectMessage != null)
             {
-                submission.Status = SubmissionStatus.PhotoInvalid;
-                await db.SaveChangesAsync();
-                await tx.CommitAsync();
-                throw Bad("Указанный на фотографии FormId не соответствует форме решения.");
-            }
-            var file = input.File ?? throw Bad("Передайте файл фотографии.");
-            if (file.Length is < 1 or > 8_000_000)
-            {
-                submission.Status = SubmissionStatus.PhotoInvalid;
-                await db.SaveChangesAsync();
-                await tx.CommitAsync();
-                throw Bad("Размер фотографии должен быть от 1 байта до 8 МБ.");
-            }
-            var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
-            if (extension is not (".jpg" or ".jpeg" or ".png"))
-            {
-                submission.Status = SubmissionStatus.PhotoInvalid;
-                await db.SaveChangesAsync();
-                await tx.CommitAsync();
-                throw Bad("Допустимы только JPEG и PNG.");
-            }
-
-            // Декодируем всё изображение, не доверяя имени файла и Content-Type клиента.
-            await using var source = file.OpenReadStream();
-            using var buffer = new MemoryStream();
-            await source.CopyToAsync(buffer);
-            var bytes = buffer.ToArray();
-            try
-            {
-                if (!photos.IsValid(bytes, extension))
-                    throw Bad("Файл повреждён или его формат не совпадает с расширением JPEG/PNG.");
-            }
-            catch (BusinessException)
-            {
-                submission.Status = SubmissionStatus.PhotoInvalid;
-                await db.SaveChangesAsync();
-                await tx.CommitAsync();
-                throw;
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                submission.Status = SubmissionStatus.PhotoInvalid;
-                await db.SaveChangesAsync();
-                await tx.CommitAsync();
-                throw Bad("Фотографию не удалось открыть как изображение JPEG/PNG.");
+                if (rejectMarksInvalid)
+                {
+                    submission.Status = SubmissionStatus.PhotoInvalid;
+                    await db.SaveChangesAsync();
+                    await tx.CommitAsync();
+                }
+                throw Bad(rejectMessage);
             }
 
             previous = submission.PhotoPath;
-            var filename = photos.Save(bytes, extension); // GUID-файл одновременно служит идентификатором версии фото.
+            var filename = photos.Save(bytes!, extension); // GUID-файл одновременно служит идентификатором версии фото.
             try
             {
                 if (previous != null && !await db.SubmissionPhotoVersions.AnyAsync(v =>
@@ -275,6 +305,32 @@ public partial class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGa
             await tx.CommitAsync();
         }
         return submission;
+    }
+
+    /// <summary>
+    /// Периодическая сверка файлов и БД после аварийного завершения: файл мог остаться
+    /// незакоммиченным (запись версии не зафиксирована) или, наоборот, старый файл мог
+    /// не удалиться после commit. Удаляются только файлы, не представленные ни в PhotoPath,
+    /// ни в истории версий, и старше grace-периода — свежие файлы параллельных загрузок не трогаем.
+    /// Повторный вызов безопасен (идемпотентно).
+    /// </summary>
+    public async Task<int> CleanupOrphanPhotos(TimeSpan grace, CancellationToken cancellationToken = default)
+    {
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        referenced.UnionWith(await db.Submissions.AsNoTracking()
+            .Where(s => s.PhotoPath != null).Select(s => s.PhotoPath!).ToListAsync(cancellationToken));
+        referenced.UnionWith(await db.SubmissionPhotoVersions.AsNoTracking()
+            .Select(v => v.FileName).ToListAsync(cancellationToken));
+        var cutoff = DateTime.UtcNow - grace;
+        var deleted = 0;
+        foreach (var file in photos.ListFiles())
+        {
+            if (referenced.Contains(file.FileName)) continue;
+            if (file.LastWriteUtc > cutoff) continue; // ещё может идти параллельная загрузка
+            photos.TryDelete(file.FileName);
+            deleted++;
+        }
+        return deleted;
     }
 
     // Предпросмотр для участника отдаётся только по той версии, которая будет подтверждена (PhotoVersion).

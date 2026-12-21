@@ -29,6 +29,7 @@ public partial class FormSetConcurrencyTests
         await Post("/api/games", new { name = "two", description = "" });
         await Post("/api/games", new { name = "three", description = "" });
         await Post($"/api/games/{gameId}/publish");
+        await PublishedTask(gameId, "T1");
         await Post("/api/formsets/generate", new { gameId, teamIds = new[] { "a", "b", "c" } });
         foreach (var path in new[] { "/api/games", $"/api/formsets?gameId={gameId}" })
         {

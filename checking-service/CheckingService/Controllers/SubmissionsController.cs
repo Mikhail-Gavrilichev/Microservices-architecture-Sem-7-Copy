@@ -116,8 +116,9 @@ public class CatalogController(CheckingWorkflow workflow) : ControllerBase
     [HttpGet("forms")]
     public async Task<IActionResult> Forms(CancellationToken cancellationToken)
     {
-        var forms = await workflow.IssuedForms(cancellationToken: cancellationToken);
+        // Команда берётся только из проверенной сессии (RequireTeam); произвольный TeamId из запроса игнорируется.
         var team = HttpContext.Items[RequireTeamAttribute.TeamContextKey] as string;
-        return Ok(team == null ? forms : forms.Where(f => f.TeamId == team));
+        var forms = await workflow.IssuedForms(null, team, null, null, cancellationToken);
+        return Ok(forms);
     }
 }

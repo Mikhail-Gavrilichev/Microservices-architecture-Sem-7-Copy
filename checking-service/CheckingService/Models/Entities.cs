@@ -23,6 +23,9 @@ public class Submission
     public string CorrectAnswer { get; set; } = "";
     public bool IsManual { get; set; }
     public string ManualNote { get; set; } = "";
+    // Идемпотентность ручного приёма: ключ операции оператора и хэш приложенного фото.
+    [MaxLength(100)] public string? ManualIdempotencyKey { get; set; }
+    [MaxLength(64)] public string? ManualPhotoHash { get; set; }
     public SubmissionStatus Status { get; set; } = SubmissionStatus.Created;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }

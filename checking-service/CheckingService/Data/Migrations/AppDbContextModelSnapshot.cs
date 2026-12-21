@@ -30,6 +30,9 @@ public class AppDbContextModelSnapshot : ModelSnapshot
             b.Property<string>("CorrectAnswer").IsRequired().HasColumnType("text");
             b.Property<bool>("IsManual").HasColumnType("boolean");
             b.Property<string>("ManualNote").IsRequired().HasColumnType("text");
+            b.Property<string>("ManualIdempotencyKey").HasMaxLength(100).HasColumnType("character varying(100)");
+            b.Property<string>("ManualPhotoHash").HasMaxLength(64).HasColumnType("character varying(64)");
+            b.HasIndex("ManualIdempotencyKey").IsUnique().HasFilter("\"ManualIdempotencyKey\" IS NOT NULL");
             b.Property<SubmissionStatus>("Status").HasConversion<string>().IsRequired().HasMaxLength(30).HasColumnType("character varying(30)");
             b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
             b.HasKey("Id"); b.ToTable("Submissions");

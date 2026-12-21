@@ -18,10 +18,36 @@ $('#queueTaskFilter').addEventListener('change', async (event) => {
   try { await loadOrganizer(); } catch (error) { toast(error.message, true); }
 });
 
+// Ключ идемпотентности ручного ввода: один на операцию; при потере ответа повтор
+// отправляет тот же ключ и сервер возвращает исходную квитанцию. Изменение данных формы — новая операция.
+let manualIdempotencyKey = null;
+let manualIdempotencyFingerprint = '';
+function manualOperationKey(fingerprint) {
+  if (manualIdempotencyKey && manualIdempotencyFingerprint === fingerprint) return manualIdempotencyKey;
+  const uuid = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID()
+    : `manual-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  manualIdempotencyKey = uuid;
+  manualIdempotencyFingerprint = fingerprint;
+  return uuid;
+}
+
+$('#resPrev').addEventListener('click', () => loadResultsPage(-1));
+$('#resNext').addEventListener('click', () => loadResultsPage(1));
+$('#resultSearchForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const value = event.currentTarget.elements.submissionId.value;
+  state.resultsSubmissionId = value ? Number(value) : null;
+  state.resultsPage = 1;
+  try { await loadOrganizer(); } catch (error) { toast(error.message, true); }
+});
+
 $('#manualForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   let file = form.elements.photo.files && form.elements.photo.files[0];
+  const fingerprint = [form.elements.teamId.value.trim(), form.elements.gameId.value,
+    form.elements.taskId.value, form.elements.answer.value, form.elements.note.value,
+    file ? `${file.name}:${file.size}` : ''].join('|');
   try {
     const data = new FormData();
     data.append('teamId', form.elements.teamId.value.trim());
@@ -29,11 +55,14 @@ $('#manualForm').addEventListener('submit', async (event) => {
     data.append('taskId', form.elements.taskId.value);
     data.append('answer', form.elements.answer.value);
     data.append('note', form.elements.note.value);
+    data.append('idempotencyKey', manualOperationKey(fingerprint));
     if (file) {
       file = await compressPhotoFile(file);
       data.append('photo', file);
     }
     await api('/manual/submissions', 'POST', data);
+    manualIdempotencyKey = null;
+    manualIdempotencyFingerprint = '';
     form.reset();
     await loadOrganizer();
     toast('Работа с нечитаемого бланка добавлена в очередь.');

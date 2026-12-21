@@ -6,7 +6,8 @@ public record TaskReference(string CorrectAnswer, string Condition, int Points);
 /// <summary>HTTP-взаимодействие с сервисом подготовки форм.</summary>
 public interface IGameFormsClient
 {
-    Task<IssuedForm[]> IssuedForms(int? formId = null, CancellationToken cancellationToken = default);
+    Task<IssuedForm[]> IssuedForms(int? formId = null, string? teamId = null, int? gameId = null,
+        int? taskId = null, CancellationToken cancellationToken = default);
     Task<TaskReference> GetTask(int taskId, CancellationToken cancellationToken = default);
 }
 
@@ -22,8 +23,18 @@ public class GameFormsClient(HttpClient http) : IGameFormsClient
         { throw new BusinessException(502, "Не удалось получить данные из сервиса форм."); }
     }
 
-    public Task<IssuedForm[]> IssuedForms(int? formId = null, CancellationToken cancellationToken = default) =>
-        Read<IssuedForm[]>(formId.HasValue ? $"/api/forms/issued?formId={formId}" : "/api/forms/issued", cancellationToken);
+    public Task<IssuedForm[]> IssuedForms(int? formId = null, string? teamId = null, int? gameId = null,
+        int? taskId = null, CancellationToken cancellationToken = default)
+    {
+        // Фильтрация выполняется в «Листке» на уровне запроса к БД; здесь только область запроса.
+        var query = new List<string>();
+        if (formId.HasValue) query.Add($"formId={formId.Value}");
+        if (!string.IsNullOrWhiteSpace(teamId)) query.Add($"teamId={Uri.EscapeDataString(teamId)}");
+        if (gameId.HasValue) query.Add($"gameId={gameId.Value}");
+        if (taskId.HasValue) query.Add($"taskId={taskId.Value}");
+        var path = query.Count == 0 ? "/api/forms/issued" : "/api/forms/issued?" + string.Join("&", query);
+        return Read<IssuedForm[]>(path, cancellationToken);
+    }
 
     public Task<TaskReference> GetTask(int taskId, CancellationToken cancellationToken = default) => Read<TaskReference>($"/api/tasks/{taskId}", cancellationToken);
 }

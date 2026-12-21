@@ -176,6 +176,10 @@ public class WorkflowService(AppDbContext db, BoundedPrintCache<PrintableSet>? p
         if (game.Status != GameStatus.Published) throw Conflict("Наборы создаются только для опубликованной игры.");
         if (await db.FormSets.AnyAsync(x => x.GameId == request.GameId))
             throw Conflict("Для игры уже созданы наборы. Список команд фиксируется одной генерацией.");
+        // Под той же блокировкой игры и в той же транзакции: после генерации задачи уже нельзя
+        // добавить/опубликовать, а в комплект допускаются только опубликованные задачи.
+        if (!await db.Tasks.AnyAsync(x => x.GameId == request.GameId && x.Status == TaskStatus.Published))
+            throw Conflict("Нельзя генерировать комплекты: в игре нет опубликованных задач. Сначала опубликуйте задачу.");
         var sets = teams.Select(x => new FormSet { GameId = request.GameId, TeamId = x }).ToList();
         db.FormSets.AddRange(sets);
         await db.SaveChangesAsync();

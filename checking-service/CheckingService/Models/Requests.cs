@@ -35,6 +35,7 @@ public class ManualSubmissionRequest
     [Range(1, int.MaxValue)] public int TaskId { get; set; }
     [Required] public string? Answer { get; set; }
     [StringLength(1000)] public string? Note { get; set; }
+    [StringLength(100)] public string? IdempotencyKey { get; set; }
     public IFormFile? Photo { get; set; }
 }
 // Points — историческая стоимость задачи, которую явно указывает организатор (источник восстановления).

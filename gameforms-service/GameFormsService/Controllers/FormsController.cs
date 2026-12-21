@@ -20,11 +20,17 @@ public class FormsController(AppDbContext db, WorkflowService workflow) : Contro
     }
 
     // Справочник выданных бланков, без данных участников и эталонных ответов.
+    // Фильтры применяются в запросе к БД до материализации: вызывающая сторона
+    // (верифицированная сессия команды в «Вердикте») не получает чужие формы.
     [HttpGet("issued")]
-    public async Task<IActionResult> Issued([FromQuery] int? formId)
+    public async Task<IActionResult> Issued([FromQuery] int? formId, [FromQuery] string? teamId,
+        [FromQuery] int? gameId, [FromQuery] int? taskId)
     {
         var forms = db.Forms.Where(f => f.FormSet.Status == FormSetStatus.Issued);
         if (formId.HasValue) forms = forms.Where(f => f.Id == formId.Value);
+        if (!string.IsNullOrWhiteSpace(teamId)) forms = forms.Where(f => f.FormSet.TeamId == teamId);
+        if (gameId.HasValue) forms = forms.Where(f => f.FormSet.GameId == gameId.Value);
+        if (taskId.HasValue) forms = forms.Where(f => f.TaskId == taskId.Value);
         return Ok(await forms.OrderBy(f => f.Id).Select(f => new {
             FormId = f.Id, f.TaskId, f.FormSet.GameId, GameName = f.FormSet.Game.Name,
             f.FormSet.TeamId, f.Task.Condition

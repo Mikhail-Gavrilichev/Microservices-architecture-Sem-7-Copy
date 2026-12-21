@@ -22,7 +22,7 @@ public class ManualSubmissionsController(CheckingWorkflow workflow) : Controller
         try { result = await workflow.CreateManual(request, budget.Token); }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         { throw new BusinessException(502, "Истёк бюджет приёма работы при обращении к сервису форм."); }
-        return StatusCode(201, new
+        return StatusCode(result.IsReplay ? 200 : 201, new
         {
             submission = CheckingWorkflow.SubmissionView(result.Submission),
             checkId = result.Check.Id

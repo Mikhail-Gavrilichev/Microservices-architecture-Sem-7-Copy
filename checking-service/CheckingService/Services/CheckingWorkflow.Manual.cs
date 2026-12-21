@@ -1,10 +1,11 @@
 using System.Data;
+using System.Security.Cryptography;
 using CheckingService.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace CheckingService.Services;
 
-public record ManualSubmissionResult(Submission Submission, CheckRequest Check);
+public record ManualSubmissionResult(Submission Submission, CheckRequest Check, bool IsReplay = false);
 
 public partial class CheckingWorkflow
 {
@@ -19,6 +20,7 @@ public partial class CheckingWorkflow
         using var buffer = new MemoryStream();
         await source.CopyToAsync(buffer, cancellationToken);
         var bytes = buffer.ToArray();
+        await PhotoDecodeGate.WaitAsync(cancellationToken);
         try
         {
             if (!photos.IsValid(bytes, extension))
@@ -29,6 +31,10 @@ public partial class CheckingWorkflow
         {
             throw Bad("Фотографию не удалось открыть как изображение JPEG/PNG.");
         }
+        finally
+        {
+            PhotoDecodeGate.Release();
+        }
         return (bytes, extension);
     }
 
@@ -37,7 +43,35 @@ public partial class CheckingWorkflow
         if (string.IsNullOrWhiteSpace(input.TeamId) || string.IsNullOrWhiteSpace(input.Answer))
             throw Bad("TeamId и ответ обязательны.");
         var team = input.TeamId.Trim();
-        var issued = await IssuedForms(cancellationToken: cancellationToken);
+        var idempotencyKey = string.IsNullOrWhiteSpace(input.IdempotencyKey) ? null : input.IdempotencyKey.Trim();
+        string? photoHash = null;
+        if (idempotencyKey != null)
+        {
+            // Повтор после потери ответа: квитанция уже в БД, к «Листку» не обращаемся.
+            var replayed = await db.Submissions.AsNoTracking()
+                .SingleOrDefaultAsync(s => s.ManualIdempotencyKey == idempotencyKey, cancellationToken);
+            if (replayed != null)
+            {
+                if (input.Photo != null)
+                {
+                    await using var source = input.Photo.OpenReadStream();
+                    using var sha = SHA256.Create();
+                    photoHash = Convert.ToHexString(await sha.ComputeHashAsync(source, cancellationToken)).ToLowerInvariant();
+                }
+                var sameOperation = replayed.TeamId == team && replayed.GameId == input.GameId
+                    && replayed.TaskId == input.TaskId && replayed.Answer == input.Answer.Trim()
+                    && replayed.ManualNote == (input.Note?.Trim() ?? "")
+                    && replayed.ManualPhotoHash == photoHash;
+                if (!sameOperation)
+                    throw Conflict("Ключ идемпотентности уже использован для другой операции ручного ввода.");
+                var existingCheck = await db.CheckRequests.AsNoTracking().OrderBy(c => c.Id)
+                    .FirstOrDefaultAsync(c => c.SubmissionId == replayed.Id, cancellationToken)
+                    ?? throw Conflict("Для сохранённой ручной работы не найдена проверка.");
+                return new ManualSubmissionResult(replayed, existingCheck, IsReplay: true);
+            }
+        }
+        // Ручной поиск ограничивается командой, игрой и задачей ещё в «Листке», а не в памяти.
+        var issued = await IssuedForms(null, team, input.GameId, input.TaskId, cancellationToken);
         var matches = issued.Where(f => f.TeamId == team && f.GameId == input.GameId && f.TaskId == input.TaskId).Take(2).ToList();
         if (matches.Count == 0)
             throw Bad("Выданная форма для указанной команды, игры и задачи не найдена.");
@@ -57,6 +91,7 @@ public partial class CheckingWorkflow
         if (input.Photo != null)
         {
             var (bytes, extension) = await ReadManualPhoto(input.Photo, cancellationToken);
+            photoHash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
             filename = photos.Save(bytes, extension);
         }
 
@@ -72,6 +107,7 @@ public partial class CheckingWorkflow
                 TaskCondition = task.Condition, CorrectAnswer = task.CorrectAnswer,
                 TaskPoints = task.Points, TaskPointsCaptured = true,
                 IsManual = true, ManualNote = input.Note?.Trim() ?? "",
+                ManualIdempotencyKey = idempotencyKey, ManualPhotoHash = photoHash,
                 PhotoPath = filename, PhotoFormId = filename == null ? null : form.FormId,
                 Status = SubmissionStatus.AcceptedForChecking
             };

@@ -254,28 +254,57 @@ public partial class CheckingWorkflow
         if (string.IsNullOrWhiteSpace(moderatorComment))
             throw Bad("Комментарий модератора обязателен для массовой перепроверки.");
         var comment = moderatorComment.Trim();
-        var created = new List<int>();
+        var created = new List<CheckRequest>();
         await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
-            var submissionIds = await db.Submissions.AsNoTracking()
-                .Where(s => s.TaskId == taskId && s.Status == SubmissionStatus.Completed)
-                .OrderBy(s => s.Id)
-                .Select(s => s.Id)
-                .ToListAsync();
-            foreach (var submissionId in submissionIds)
+            // Пакетно вместо запроса и SaveChanges на каждую работу: одна блокирующая выборка
+            // всех завершённых решений задачи (тот же LockSubmission-порядок по Id, поэтому
+            // одиночная перепроверка сериализуется на той же строке и не может создать вторую
+            // активную проверку), затем по одному чтению проверок и результатов и одно сохранение.
+            var submissions = await db.Submissions.FromSqlInterpolated($"""
+                SELECT * FROM "Submissions"
+                WHERE "TaskId" = {taskId} AND "Status" = 'Completed'
+                ORDER BY "Id"
+                FOR UPDATE
+                """).ToListAsync();
+            if (submissions.Count > 0)
             {
-                var submission = await db.LockSubmission(submissionId);
-                if (submission == null || submission.Status != SubmissionStatus.Completed) continue;
-                var latest = await db.CheckRequests.OrderByDescending(c => c.Id)
-                    .FirstOrDefaultAsync(c => c.SubmissionId == submission.Id);
-                if (latest == null || latest.Status != CheckStatus.Completed) continue;
-                var next = await RequeueCompleted(latest, submission, comment);
-                created.Add(next.Id);
+                var submissionIds = submissions.Select(s => s.Id).ToList();
+                var checks = await db.CheckRequests.AsNoTracking()
+                    .Where(c => submissionIds.Contains(c.SubmissionId)).ToListAsync();
+                var latestBySubmission = checks
+                    .GroupBy(c => c.SubmissionId)
+                    .ToDictionary(g => g.Key, g => g.MaxBy(c => c.Id)!);
+                var maxAttemptBySubmission = checks
+                    .GroupBy(c => c.SubmissionId)
+                    .ToDictionary(g => g.Key, g => g.Max(c => c.Attempt));
+                var latestCompletedIds = latestBySubmission.Values
+                    .Where(c => c.Status == CheckStatus.Completed).Select(c => c.Id).ToList();
+                var superseded = await db.CheckResults
+                    .Where(r => latestCompletedIds.Contains(r.CheckRequestId)).ToListAsync();
+                foreach (var result in superseded) result.IsSuperseded = true;
+
+                foreach (var submission in submissions)
+                {
+                    if (!latestBySubmission.TryGetValue(submission.Id, out var latest)
+                        || latest.Status != CheckStatus.Completed) continue;
+                    var next = new CheckRequest
+                    {
+                        SubmissionId = submission.Id,
+                        Status = CheckStatus.Queued,
+                        ModeratorComment = comment,
+                        Attempt = Math.Max(latest.Attempt, maxAttemptBySubmission[submission.Id]) + 1
+                    };
+                    db.CheckRequests.Add(next);
+                    created.Add(next);
+                    submission.Status = SubmissionStatus.AcceptedForChecking;
+                }
+                await db.SaveChangesAsync();
             }
             await tx.CommitAsync();
         }
         if (created.Count > 0) await DispatchQuietly();
-        return (taskId, created.Count, created.ToArray());
+        return (taskId, created.Count, created.Select(c => c.Id).ToArray());
     }
 
 }
