@@ -95,11 +95,17 @@ const writeLS = (key, value) => {
 
 let organizerApiKey = sessionStorage.getItem('verdict.organizerApiKey') || '';
 let organizerKeyPrompt = null;
+let organizerAuthCycle = 0;
 let judgeApiKey = sessionStorage.getItem('verdict.judgeApiKey') || '';
 let judgeKeyPrompt = null;
 let teamApiKey = sessionStorage.getItem('verdict.teamApiKey') || '';
 let teamKeyPrompt = null;
 const photoObjectUrls = new Map();
+
+function clearOrganizerApiKey() {
+  organizerApiKey = '';
+  sessionStorage.removeItem('verdict.organizerApiKey');
+}
 
 // Роли не смешиваются: участник — ключ команды, судья — собственный ключ судьи,
 // организатор — ключ организатора. Ключ организатора не используется для входа жюри.
@@ -110,17 +116,57 @@ function credentialKind() {
   return 'judge';
 }
 
-async function authorizedFetch(url, options = {}, retriedAuth = false) {
+// loadOrganizer выполняет несколько запросов параллельно. Все их 401/403
+// разделяют один промис диалога и один набор учётных данных.
+function requestOrganizerKey(generation = state.sessionGeneration, requestCycle = organizerAuthCycle) {
+  if (generation !== state.sessionGeneration || credentialKind() !== 'organizer') {
+    return Promise.resolve('');
+  }
+  if (organizerApiKey) return Promise.resolve(organizerApiKey);
+  if (organizerKeyPrompt) return organizerKeyPrompt;
+  // Запоздавший 401 от запроса предыдущего цикла не открывает новый диалог.
+  if (requestCycle !== organizerAuthCycle) return Promise.resolve('');
+  organizerAuthCycle += 1;
+  let prompt;
+  prompt = (async () => {
+    try {
+      // Отложенный вызов позволяет параллельным обработчикам 401 успеть
+      // подписаться на один и тот же промис до открытия диалога.
+      const key = await Promise.resolve().then(() => window.prompt('Введите ключ организатора.'));
+      if (!key || generation !== state.sessionGeneration || credentialKind() !== 'organizer') return '';
+      organizerApiKey = key;
+      sessionStorage.setItem('verdict.organizerApiKey', key);
+      return key;
+    } catch {
+      return '';
+    } finally {
+      if (organizerKeyPrompt === prompt) organizerKeyPrompt = null;
+    }
+  })();
+  organizerKeyPrompt = prompt;
+  return prompt;
+}
+
+async function authorizedFetch(url, options = {}, retriedAuth = false, authCycle = organizerAuthCycle) {
   const headers = { ...(options.headers || {}) };
   const kind = credentialKind();
+  const generation = state.sessionGeneration;
   if (kind === 'team' && teamApiKey) headers.Authorization = `Bearer ${teamApiKey}`;
   if (kind === 'organizer' && organizerApiKey) headers['X-Organizer-Key'] = organizerApiKey;
   if (kind === 'judge' && judgeApiKey) headers['X-Judge-Key'] = judgeApiKey;
+  const usedOrganizerKey = kind === 'organizer' ? headers['X-Organizer-Key'] || '' : '';
   const response = await fetch(url, { ...options, headers });
-  if (response.status !== 401 || retriedAuth) {
-    if (response.status === 401 && retriedAuth) {
+  // Не даём запоздавшему ответу предыдущей сессии очистить или повторно
+  // сохранить учётные данные нового пользователя.
+  if (generation !== state.sessionGeneration) return response;
+  const authError = response.status === 401
+    || (kind === 'organizer' && response.status === 403);
+  if (!authError || retriedAuth) {
+    if (authError && retriedAuth) {
       if (kind === 'team') { teamApiKey = ''; sessionStorage.removeItem('verdict.teamApiKey'); }
-      if (kind === 'organizer') { organizerApiKey = ''; sessionStorage.removeItem('verdict.organizerApiKey'); }
+      if (kind === 'organizer' && (!usedOrganizerKey || organizerApiKey === usedOrganizerKey)) {
+        clearOrganizerApiKey();
+      }
       if (kind === 'judge') { judgeApiKey = ''; sessionStorage.removeItem('verdict.judgeApiKey'); }
     }
     return response;
@@ -129,7 +175,7 @@ async function authorizedFetch(url, options = {}, retriedAuth = false) {
     if (!teamKeyPrompt) teamKeyPrompt = Promise.resolve(window.prompt('Введите выданный организатором секретный ключ команды.'));
     const key = await teamKeyPrompt;
     teamKeyPrompt = null;
-    if (key) {
+    if (key && generation === state.sessionGeneration) {
       teamApiKey = key;
       sessionStorage.setItem('verdict.teamApiKey', key);
       return authorizedFetch(url, options, true);
@@ -137,13 +183,12 @@ async function authorizedFetch(url, options = {}, retriedAuth = false) {
     return response;
   }
   if (kind === 'organizer') {
-    if (!organizerKeyPrompt) organizerKeyPrompt = Promise.resolve(window.prompt('Введите ключ организатора.'));
-    const key = organizerApiKey || await organizerKeyPrompt;
-    organizerKeyPrompt = null;
-    if (key) {
-      organizerApiKey = key;
-      sessionStorage.setItem('verdict.organizerApiKey', key);
-      return authorizedFetch(url, options, true);
+    // Если ключ уже был отклонён, не повторяем с ним же запрос. Ключ,
+    // полученный другим параллельным запросом, при этом не удаляем.
+    if (usedOrganizerKey && organizerApiKey === usedOrganizerKey) clearOrganizerApiKey();
+    const key = await requestOrganizerKey(generation, authCycle);
+    if (key && generation === state.sessionGeneration && kind === credentialKind()) {
+      return authorizedFetch(url, options, true, authCycle);
     }
     return response;
   }
@@ -151,7 +196,7 @@ async function authorizedFetch(url, options = {}, retriedAuth = false) {
   if (!judgeKeyPrompt) judgeKeyPrompt = Promise.resolve(window.prompt('Введите выданный организатором ключ судьи.'));
   const judgeKey = judgeApiKey || await judgeKeyPrompt;
   judgeKeyPrompt = null;
-  if (judgeKey) {
+  if (judgeKey && generation === state.sessionGeneration) {
     judgeApiKey = judgeKey;
     sessionStorage.setItem('verdict.judgeApiKey', judgeKey);
     return authorizedFetch(url, options, true);
@@ -258,6 +303,10 @@ function clearSessionData() {
 function startSession(user) {
   // Новая сессия не наследует состояние предыдущей, а её запоздавшие загрузки игнорируются.
   state.sessionGeneration += 1;
+  organizerAuthCycle += 1;
+  teamKeyPrompt = null;
+  organizerKeyPrompt = null;
+  judgeKeyPrompt = null;
   clearSessionData();
   state.user = user;
   writeLS(LS.user, user);
@@ -268,10 +317,13 @@ function startSession(user) {
 function logout() {
   const previousName = state.user?.name || '';
   state.sessionGeneration += 1;
+  organizerAuthCycle += 1;
+  teamKeyPrompt = null;
+  organizerKeyPrompt = null;
+  judgeKeyPrompt = null;
   teamApiKey = '';
   sessionStorage.removeItem('verdict.teamApiKey');
-  organizerApiKey = '';
-  sessionStorage.removeItem('verdict.organizerApiKey');
+  clearOrganizerApiKey();
   judgeApiKey = '';
   sessionStorage.removeItem('verdict.judgeApiKey');
   clearSessionData();

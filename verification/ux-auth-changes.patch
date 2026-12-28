@@ -1,0 +1,933 @@
+diff --git a/checking-service/frontend/app.js b/checking-service/frontend/app.js
+index 9f726c7..3c64276 100644
+--- a/checking-service/frontend/app.js
++++ b/checking-service/frontend/app.js
+@@ -95,12 +95,18 @@ const writeLS = (key, value) => {
+ 
+ let organizerApiKey = sessionStorage.getItem('verdict.organizerApiKey') || '';
+ let organizerKeyPrompt = null;
++let organizerAuthCycle = 0;
+ let judgeApiKey = sessionStorage.getItem('verdict.judgeApiKey') || '';
+ let judgeKeyPrompt = null;
+ let teamApiKey = sessionStorage.getItem('verdict.teamApiKey') || '';
+ let teamKeyPrompt = null;
+ const photoObjectUrls = new Map();
+ 
++function clearOrganizerApiKey() {
++  organizerApiKey = '';
++  sessionStorage.removeItem('verdict.organizerApiKey');
++}
++
+ // Роли не смешиваются: участник — ключ команды, судья — собственный ключ судьи,
+ // организатор — ключ организатора. Ключ организатора не используется для входа жюри.
+ function credentialKind() {
+@@ -110,17 +116,57 @@ function credentialKind() {
+   return 'judge';
+ }
+ 
+-async function authorizedFetch(url, options = {}, retriedAuth = false) {
++// loadOrganizer выполняет несколько запросов параллельно. Все их 401/403
++// разделяют один промис диалога и один набор учётных данных.
++function requestOrganizerKey(generation = state.sessionGeneration, requestCycle = organizerAuthCycle) {
++  if (generation !== state.sessionGeneration || credentialKind() !== 'organizer') {
++    return Promise.resolve('');
++  }
++  if (organizerApiKey) return Promise.resolve(organizerApiKey);
++  if (organizerKeyPrompt) return organizerKeyPrompt;
++  // Запоздавший 401 от запроса предыдущего цикла не открывает новый диалог.
++  if (requestCycle !== organizerAuthCycle) return Promise.resolve('');
++  organizerAuthCycle += 1;
++  let prompt;
++  prompt = (async () => {
++    try {
++      // Отложенный вызов позволяет параллельным обработчикам 401 успеть
++      // подписаться на один и тот же промис до открытия диалога.
++      const key = await Promise.resolve().then(() => window.prompt('Введите ключ организатора.'));
++      if (!key || generation !== state.sessionGeneration || credentialKind() !== 'organizer') return '';
++      organizerApiKey = key;
++      sessionStorage.setItem('verdict.organizerApiKey', key);
++      return key;
++    } catch {
++      return '';
++    } finally {
++      if (organizerKeyPrompt === prompt) organizerKeyPrompt = null;
++    }
++  })();
++  organizerKeyPrompt = prompt;
++  return prompt;
++}
++
++async function authorizedFetch(url, options = {}, retriedAuth = false, authCycle = organizerAuthCycle) {
+   const headers = { ...(options.headers || {}) };
+   const kind = credentialKind();
++  const generation = state.sessionGeneration;
+   if (kind === 'team' && teamApiKey) headers.Authorization = `Bearer ${teamApiKey}`;
+   if (kind === 'organizer' && organizerApiKey) headers['X-Organizer-Key'] = organizerApiKey;
+   if (kind === 'judge' && judgeApiKey) headers['X-Judge-Key'] = judgeApiKey;
++  const usedOrganizerKey = kind === 'organizer' ? headers['X-Organizer-Key'] || '' : '';
+   const response = await fetch(url, { ...options, headers });
+-  if (response.status !== 401 || retriedAuth) {
+-    if (response.status === 401 && retriedAuth) {
++  // Не даём запоздавшему ответу предыдущей сессии очистить или повторно
++  // сохранить учётные данные нового пользователя.
++  if (generation !== state.sessionGeneration) return response;
++  const authError = response.status === 401
++    || (kind === 'organizer' && response.status === 403);
++  if (!authError || retriedAuth) {
++    if (authError && retriedAuth) {
+       if (kind === 'team') { teamApiKey = ''; sessionStorage.removeItem('verdict.teamApiKey'); }
+-      if (kind === 'organizer') { organizerApiKey = ''; sessionStorage.removeItem('verdict.organizerApiKey'); }
++      if (kind === 'organizer' && (!usedOrganizerKey || organizerApiKey === usedOrganizerKey)) {
++        clearOrganizerApiKey();
++      }
+       if (kind === 'judge') { judgeApiKey = ''; sessionStorage.removeItem('verdict.judgeApiKey'); }
+     }
+     return response;
+@@ -129,7 +175,7 @@ async function authorizedFetch(url, options = {}, retriedAuth = false) {
+     if (!teamKeyPrompt) teamKeyPrompt = Promise.resolve(window.prompt('Введите выданный организатором секретный ключ команды.'));
+     const key = await teamKeyPrompt;
+     teamKeyPrompt = null;
+-    if (key) {
++    if (key && generation === state.sessionGeneration) {
+       teamApiKey = key;
+       sessionStorage.setItem('verdict.teamApiKey', key);
+       return authorizedFetch(url, options, true);
+@@ -137,13 +183,12 @@ async function authorizedFetch(url, options = {}, retriedAuth = false) {
+     return response;
+   }
+   if (kind === 'organizer') {
+-    if (!organizerKeyPrompt) organizerKeyPrompt = Promise.resolve(window.prompt('Введите ключ организатора.'));
+-    const key = organizerApiKey || await organizerKeyPrompt;
+-    organizerKeyPrompt = null;
+-    if (key) {
+-      organizerApiKey = key;
+-      sessionStorage.setItem('verdict.organizerApiKey', key);
+-      return authorizedFetch(url, options, true);
++    // Если ключ уже был отклонён, не повторяем с ним же запрос. Ключ,
++    // полученный другим параллельным запросом, при этом не удаляем.
++    if (usedOrganizerKey && organizerApiKey === usedOrganizerKey) clearOrganizerApiKey();
++    const key = await requestOrganizerKey(generation, authCycle);
++    if (key && generation === state.sessionGeneration && kind === credentialKind()) {
++      return authorizedFetch(url, options, true, authCycle);
+     }
+     return response;
+   }
+@@ -151,7 +196,7 @@ async function authorizedFetch(url, options = {}, retriedAuth = false) {
+   if (!judgeKeyPrompt) judgeKeyPrompt = Promise.resolve(window.prompt('Введите выданный организатором ключ судьи.'));
+   const judgeKey = judgeApiKey || await judgeKeyPrompt;
+   judgeKeyPrompt = null;
+-  if (judgeKey) {
++  if (judgeKey && generation === state.sessionGeneration) {
+     judgeApiKey = judgeKey;
+     sessionStorage.setItem('verdict.judgeApiKey', judgeKey);
+     return authorizedFetch(url, options, true);
+@@ -258,6 +303,10 @@ function clearSessionData() {
+ function startSession(user) {
+   // Новая сессия не наследует состояние предыдущей, а её запоздавшие загрузки игнорируются.
+   state.sessionGeneration += 1;
++  organizerAuthCycle += 1;
++  teamKeyPrompt = null;
++  organizerKeyPrompt = null;
++  judgeKeyPrompt = null;
+   clearSessionData();
+   state.user = user;
+   writeLS(LS.user, user);
+@@ -268,10 +317,13 @@ function startSession(user) {
+ function logout() {
+   const previousName = state.user?.name || '';
+   state.sessionGeneration += 1;
++  organizerAuthCycle += 1;
++  teamKeyPrompt = null;
++  organizerKeyPrompt = null;
++  judgeKeyPrompt = null;
+   teamApiKey = '';
+   sessionStorage.removeItem('verdict.teamApiKey');
+-  organizerApiKey = '';
+-  sessionStorage.removeItem('verdict.organizerApiKey');
++  clearOrganizerApiKey();
+   judgeApiKey = '';
+   sessionStorage.removeItem('verdict.judgeApiKey');
+   clearSessionData();
+diff --git a/checking-service/frontend/events.js b/checking-service/frontend/events.js
+index d9b5ff2..83d628e 100644
+--- a/checking-service/frontend/events.js
++++ b/checking-service/frontend/events.js
+@@ -243,20 +243,26 @@ document.addEventListener('click', async (event) => {
+ 
+   const queueButton = event.target.closest('[data-queue]');
+   if (queueButton) {
++    if (queueButton.disabled) return;
+     const id = Number(queueButton.dataset.id);
++    const isAssign = queueButton.dataset.queue === 'assign';
++    let judgeId = 0;
++    if (isAssign) {
++      judgeId = Number($('#assignJudge').value);
++      // Проверяем обязательный параметр до блокировки кнопки и до fetch.
++      if (!judgeId) { toast('Сначала выберите жюри.', true); return; }
++    }
+     queueButton.disabled = true;
+     try {
+-      if (queueButton.dataset.queue === 'assign') {
+-        const judgeId = Number($('#assignJudge').value);
+-        if (!judgeId) { toast('Сначала выберите жюри.', true); return; }
+-        await api(`/checks/${id}/assign`, 'POST', { judgeId });
+-      } else {
+-        await api(`/checks/${id}/escalate`, 'POST');
+-      }
++      if (isAssign) await api(`/checks/${id}/assign`, 'POST', { judgeId });
++      else await api(`/checks/${id}/escalate`, 'POST');
+       await loadOrganizer();
+       toast('Готово.');
+     } catch (error) {
+       toast(error.message, true);
++    } finally {
++      // Восстанавливаем кнопку после ошибки валидации, API или сети. На
++      // успешном loadOrganizer новый DOM уже содержит доступные кнопки.
+       queueButton.disabled = false;
+     }
+     return;
+diff --git a/checking-service/frontend/tests/judge-workflow.test.js b/checking-service/frontend/tests/judge-workflow.test.js
+index af45806..ea46c29 100644
+--- a/checking-service/frontend/tests/judge-workflow.test.js
++++ b/checking-service/frontend/tests/judge-workflow.test.js
+@@ -275,6 +275,8 @@ test('выход очищает данные предыдущей команды
+   assert.equal(tab.run('Object.keys(state.photoHistory).length'), 0);
+   assert.equal(tab.$('#subList').innerHTML, '');
+   assert.equal(tab.run("sessionStorage.getItem('verdict.teamApiKey')"), null);
++  assert.equal(tab.run("sessionStorage.getItem('verdict.organizerApiKey')"), null);
++  assert.equal(tab.run("sessionStorage.getItem('verdict.judgeApiKey')"), null);
+ });
+ 
+ function deferredServer() {
+@@ -591,3 +593,91 @@ test('периодический тик сверяется с сервером 
+   assert.equal(tab.run("state.allPool.some((i) => i.key === 'check-9')"), false);
+   assert.equal(tab.run('state.myChecks.length'), 0);
+ });
++
++/* ------------------------------------------------------------------ *
++ * Назначение судьи: validation и восстановление disabled после запроса.
++ * ------------------------------------------------------------------ */
++
++function makeQueueAssignButton() {
++  const button = { dataset: { queue: 'assign', id: '9' }, disabled: false };
++  button.closest = (selector) => (selector === '[data-queue]' ? button : null);
++  return button;
++}
++
++test('назначение без выбранного жюри не отправляет запрос и не блокирует кнопку', async () => {
++  const server = createServer();
++  const tab = openTab(server);
++  const button = makeQueueAssignButton();
++  tab.$('#assignJudge').value = '';
++
++  await tab.listeners.click[0]({ target: button });
++
++  assert.equal(button.disabled, false);
++  assert.equal(server.requests.filter((request) => request.url === '/api/checks/9/assign').length, 0);
++  assert.match(tab.$('#toast').textContent, /Сначала выберите жюри/);
++});
++
++test('кнопка назначения доступна после API-ошибки и после успешного повтора', async () => {
++  const server = createServer();
++  const originalFetch = server.fetch;
++  let shouldFail = true;
++  const reply = (status, data) => ({ ok: status < 400, status, json: async () => data });
++  server.fetch = async (url, options = {}) => {
++    if (url === '/api/checks/9/assign') {
++      server.requests.push({
++        url, method: options.method, headers: options.headers || {},
++        body: JSON.parse(options.body),
++      });
++      return shouldFail
++        ? reply(500, { error: 'assignment failed' })
++        : reply(200, { id: 9, status: 'Assigned' });
++    }
++    return originalFetch(url, options);
++  };
++  const tab = openTab(server);
++  const button = makeQueueAssignButton();
++  const click = tab.listeners.click[0];
++  tab.$('#assignJudge').value = '5';
++
++  await click({ target: button });
++  assert.equal(button.disabled, false);
++  assert.match(tab.$('#toast').textContent, /assignment failed/);
++
++  shouldFail = false;
++  await click({ target: button });
++  const assignments = server.requests.filter((request) => request.url === '/api/checks/9/assign');
++  assert.equal(assignments.length, 2);
++  assert.deepEqual(assignments[1].body, { judgeId: 5 });
++  assert.equal(button.disabled, false);
++  assert.match(tab.$('#toast').textContent, /Готово/);
++});
++
++test('повторный клик во время назначения не создаёт второй запрос', async () => {
++  const server = createServer();
++  const originalFetch = server.fetch;
++  let assignmentCalls = 0;
++  let resolveAssignment;
++  const reply = (status, data) => ({ ok: status < 400, status, json: async () => data });
++  server.fetch = async (url, options = {}) => {
++    if (url === '/api/checks/9/assign') {
++      assignmentCalls += 1;
++      server.requests.push({ url, method: options.method, headers: options.headers || {}, body: JSON.parse(options.body) });
++      return new Promise((resolve) => {
++        resolveAssignment = () => resolve(reply(200, { id: 9, status: 'Assigned' }));
++      });
++    }
++    return originalFetch(url, options);
++  };
++  const tab = openTab(server);
++  const button = makeQueueAssignButton();
++  const click = tab.listeners.click[0];
++  tab.$('#assignJudge').value = '5';
++
++  const first = click({ target: button });
++  const second = click({ target: button });
++  assert.equal(assignmentCalls, 1);
++  assert.equal(button.disabled, true);
++  resolveAssignment();
++  await Promise.all([first, second]);
++  assert.equal(button.disabled, false);
++});
+diff --git a/gameforms-service/frontend/app.js b/gameforms-service/frontend/app.js
+index 1d0b4d7..02d5a91 100644
+--- a/gameforms-service/frontend/app.js
++++ b/gameforms-service/frontend/app.js
+@@ -16,30 +16,81 @@ function toast(message, error = false) {
+ }
+ let organizerApiKey = sessionStorage.getItem('gameforms.organizerApiKey') || '';
+ let organizerKeyPrompt = null;
++let organizerAuthCycle = 0;
+ let refreshSequence = 0;
+ let gameLoadSequence = 0;
+ let taskLoadSequence = 0;
+ let setLoadSequence = 0;
+ 
+-async function apiRaw(path, method = 'GET', body, retriedAuth = false) {
++function clearOrganizerApiKey() {
++  organizerApiKey = '';
++  sessionStorage.removeItem('gameforms.organizerApiKey');
++}
++
++// Ключ нужен только защищённым маршрутам. Публичные списки не должны получать
++// секрет просто потому, что он уже сохранён в sessionStorage.
++function requiresOrganizerKey(path, method) {
++  const route = path.split('?')[0];
++  const verb = method.toUpperCase();
++  if (route === '/tasks' || route.startsWith('/tasks/')) return true;
++  if (route === '/games') return verb === 'POST';
++  if (route.startsWith('/games/')) return verb !== 'GET';
++  if (route === '/forms') return verb === 'POST';
++  if (route.startsWith('/forms/')) return verb !== 'GET';
++  if (route === '/formsets/generate') return verb === 'POST';
++  if (route.startsWith('/formsets/')) {
++    if (verb === 'GET') return /\/print\/?$/.test(route);
++    return true;
++  }
++  return false;
++}
++
++// Один диалог на параллельные 401. Промис создаётся до вызова prompt(), поэтому
++// все ожидания получают один и тот же результат, а не открывают диалог заново.
++function requestOrganizerKey(requestCycle = organizerAuthCycle) {
++  if (organizerApiKey) return Promise.resolve(organizerApiKey);
++  if (organizerKeyPrompt) return organizerKeyPrompt;
++  // Ответ запроса, начатого до завершившегося диалога, не должен
++  // открывать следующий диалог. Новый запрос после ошибки может начать следующий цикл.
++  if (requestCycle !== organizerAuthCycle) return Promise.resolve('');
++  organizerAuthCycle += 1;
++  let prompt;
++  prompt = (async () => {
++    try {
++      const key = await Promise.resolve().then(() => window.prompt(
++        'Введите ключ организатора для доступа к задачам и комплектам.'));
++      if (!key) return '';
++      organizerApiKey = key;
++      sessionStorage.setItem('gameforms.organizerApiKey', key);
++      return key;
++    } catch {
++      return '';
++    } finally {
++      if (organizerKeyPrompt === prompt) organizerKeyPrompt = null;
++    }
++  })();
++  organizerKeyPrompt = prompt;
++  return prompt;
++}
++
++async function apiRaw(path, method = 'GET', body, retriedAuth = false, authCycle = organizerAuthCycle) {
++  const protectedRequest = requiresOrganizerKey(path, method);
+   const headers = body === undefined ? {} : { 'Content-Type': 'application/json' };
+-  if (organizerApiKey) headers['X-Organizer-Key'] = organizerApiKey;
++  const usedKey = protectedRequest ? organizerApiKey : '';
++  if (usedKey) headers['X-Organizer-Key'] = usedKey;
+   const response = await fetch('/api' + path, {
+     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+   });
+-  if (response.status === 401 && !retriedAuth) {
+-    if (!organizerKeyPrompt) organizerKeyPrompt = Promise.resolve(window.prompt('Введите ключ организатора для доступа к задачам.'));
+-    const key = organizerApiKey || await organizerKeyPrompt;
+-    organizerKeyPrompt = null;
+-    if (key) {
+-      organizerApiKey = key;
+-      sessionStorage.setItem('gameforms.organizerApiKey', key);
+-      return apiRaw(path, method, body, true);
+-    }
++  const authError = protectedRequest && (response.status === 401 || response.status === 403);
++  if (authError && !retriedAuth) {
++    // Не повторяем запрос с уже отклонённым ключом. Если ключ был заменён
++    // параллельным запросом, его не очищаем.
++    if (usedKey && organizerApiKey === usedKey) clearOrganizerApiKey();
++    const key = await requestOrganizerKey(authCycle);
++    if (key) return apiRaw(path, method, body, true, authCycle);
+   }
+-  if (response.status === 401 && retriedAuth) {
+-    organizerApiKey = '';
+-    sessionStorage.removeItem('gameforms.organizerApiKey');
++  if (authError && retriedAuth && (!usedKey || organizerApiKey === usedKey)) {
++    clearOrganizerApiKey();
+   }
+   let data; try { data = await response.json(); } catch { data = null; }
+   if (!response.ok) {
+diff --git a/gameforms-service/frontend/events.js b/gameforms-service/frontend/events.js
+index 9d319e9..5ea7250 100644
+--- a/gameforms-service/frontend/events.js
++++ b/gameforms-service/frontend/events.js
+@@ -9,6 +9,8 @@ document.addEventListener('click', async (event) => {
+   }
+   const close = event.target.closest('[data-close]'); if (close) { close.closest('dialog').close(); return; }
+   const action = event.target.closest('[data-action]'); if (!action) return;
++  // Даже если кнопка окажется внутри HTML-формы, не выполняем нативную отправку.
++  event.preventDefault();
+   action.disabled = true;
+   try { await run(action.dataset.action, Number(action.dataset.id), action); } catch (error) { toast(error.message, true); } finally { action.disabled = false; }
+ });
+diff --git a/gameforms-service/frontend/tests/paginated-games.test.js b/gameforms-service/frontend/tests/paginated-games.test.js
+index 30245c1..cf8149b 100644
+--- a/gameforms-service/frontend/tests/paginated-games.test.js
++++ b/gameforms-service/frontend/tests/paginated-games.test.js
+@@ -108,3 +108,124 @@ test('opening a game selector loads full game metadata on demand', async () => {
+   assert.equal(requests.includes('/api/games'), true);
+   assert.match(nodes.get('#taskFilter').innerHTML, /Game 1/);
+ });
++
++test('prepare-form применяет ответ локально, сохраняет состояние и позицию при последовательных нажатиях', async () => {
++  const { context, requests, nodes } = makeHarness();
++  for (let attempt = 0; attempt < 50 && !requests.some(url => url.includes('/api/formsets?')); attempt++)
++    await new Promise(resolve => setTimeout(resolve, 0));
++  await new Promise(resolve => setImmediate(resolve));
++  requests.length = 0;
++
++  const scrolls = [];
++  context.window.scrollX = 12;
++  context.window.scrollY = 500;
++  context.window.scrollTo = (left, top) => scrolls.push([left, top]);
++  context.fetch = async (url, options = {}) => {
++    const parsed = new URL(url, 'http://localhost');
++    requests.push(parsed.pathname + parsed.search);
++    const match = parsed.pathname.match(/^\/api\/forms\/(101|102)\/prepare$/);
++    if (match && options.method === 'POST') {
++      const id = Number(match[1]);
++      return {
++        ok: true, status: 200,
++        json: async () => ({ id, formSetId: 7, taskId: id === 101 ? 5 : 6, status: 'Prepared', createdAt: '2026-01-01T00:00:00Z' }),
++      };
++    }
++    throw new Error(`Unexpected fixture URL after prepare: ${url}`);
++  };
++  vm.runInContext(`
++    state.games = [{ id: 2, name: 'Game 2', status: 'Published', taskCount: 2, publishedTaskCount: 2, createdAt: '2026-01-01T00:00:00Z' }];
++    state.gameOptions = state.games;
++    state.tasks = [];
++    state.sets = [{ id: 7, gameId: 2, teamId: 'team-1', status: 'Created', createdAt: '2026-01-01T00:00:00Z' }];
++    state.details = { 7: { forms: [
++      { id: 101, formSetId: 7, taskId: 5, taskTitle: 'Task 1', status: 'Created', createdAt: '2026-01-01T00:00:00Z' },
++      { id: 102, formSetId: 7, taskId: 6, taskTitle: 'Task 2', status: 'Created', createdAt: '2026-01-01T00:00:00Z' }
++    ] } };
++    state.loadedFormSets = new Set([7]);
++    state.tab = 'sets'; state.setGameId = 2; state.taskGameId = 1; state.setPage = 1; state.setTotal = 1;
++    state.selectedGame = 2; state.selectedTask = 5;
++  `, context);
++
++  await vm.runInContext("run('prepare-form', 101, null)", context);
++  await vm.runInContext("run('prepare-form', 102, null)", context);
++
++  assert.deepEqual(requests, ['/api/forms/101/prepare', '/api/forms/102/prepare']);
++  assert.equal(vm.runInContext('state.details[7].forms.map(form => form.status).join(",")', context), 'Prepared,Prepared');
++  assert.equal(vm.runInContext('state.setGameId', context), 2);
++  assert.equal(vm.runInContext('state.taskGameId', context), 1);
++  assert.equal(vm.runInContext('state.selectedGame', context), 2);
++  assert.equal(vm.runInContext('state.selectedTask', context), 5);
++  assert.deepEqual(scrolls, [[12, 500], [12, 500]]);
++  assert.match(nodes.get('#setsList').innerHTML, /Prepared/);
++  assert.doesNotMatch(nodes.get('#setsList').innerHTML, /data-action="prepare-form"/);
++  assert.match(nodes.get('#toast').textContent, /Форма подготовлена/);
++});
++
++test('ошибка prepare-form не меняет статус и допускает повтор без перезагрузки', async () => {
++  const { context, requests, listeners } = makeHarness();
++  for (let attempt = 0; attempt < 50 && !requests.some(url => url.includes('/api/formsets?')); attempt++)
++    await new Promise(resolve => setTimeout(resolve, 0));
++  for (let attempt = 0; attempt < 5; attempt++) await new Promise(resolve => setImmediate(resolve));
++  requests.length = 0;
++  let shouldFail = true;
++  const toasts = [];
++  context.render = () => {};
++  context.toast = (message, error) => toasts.push({ message, error });
++  context.window.scrollTo = () => {};
++  context.fetch = async (url, options = {}) => {
++    requests.push(url);
++    if (shouldFail) return { ok: false, status: 500, json: async () => ({ error: 'prepare failed' }) };
++    return { ok: true, status: 200, json: async () => ({ id: 101, formSetId: 7, status: 'Prepared' }) };
++  };
++  vm.runInContext(`
++    state.details = { 7: { forms: [{ id: 101, formSetId: 7, status: 'Created' }] } };
++    state.sets = [{ id: 7, status: 'Created' }];
++  `, context);
++
++  const action = {
++    dataset: { action: 'prepare-form', id: '101' }, disabled: false,
++    closest(selector) { return selector === '[data-action]' ? action : null; },
++  };
++  let prevented = false;
++  const click = listeners.get('click');
++  await click({ target: action, preventDefault() { prevented = true; } });
++  assert.equal(prevented, true);
++  assert.equal(action.disabled, false);
++  assert.equal(vm.runInContext('state.details[7].forms[0].status', context), 'Created');
++  assert.match(toasts.at(-1).message, /prepare failed/);
++  assert.equal(toasts.at(-1).error, true);
++
++  shouldFail = false;
++  await click({ target: action, preventDefault() {} });
++  assert.equal(vm.runInContext('state.details[7].forms[0].status', context), 'Prepared');
++  assert.equal(action.disabled, false);
++  assert.equal(requests.length, 2);
++  assert.match(toasts.at(-1).message, /Форма подготовлена/);
++});
++
++test('status update changes only the affected form row', async () => {
++  const { context } = makeHarness();
++  for (let attempt = 0; attempt < 5; attempt++) await new Promise(resolve => setImmediate(resolve));
++  let renderCalls = 0;
++  context.render = () => { renderCalls += 1; };
++  const badgeNode = { outerHTML: '' };
++  let prepareRemoved = 0;
++  const prepareButton = { remove() { prepareRemoved += 1; } };
++  const row = {
++    querySelector(selector) {
++      if (selector === '.badge') return badgeNode;
++      if (selector === '[data-action="prepare-form"]') return prepareButton;
++      return null;
++    },
++  };
++  context.testButton = { closest: (selector) => (selector === '.form-row' ? row : null) };
++  vm.runInContext(`
++    state.details = { 7: { forms: [{ id: 101, status: 'Prepared' }] } };
++    updateFormRow(state.details[7].forms[0], testButton);
++  `, context);
++
++  assert.equal(renderCalls, 0);
++  assert.equal(prepareRemoved, 1);
++  assert.match(badgeNode.outerHTML, /badge Prepared/);
++});
+diff --git a/gameforms-service/frontend/views.js b/gameforms-service/frontend/views.js
+index eee960f..18cb53d 100644
+--- a/gameforms-service/frontend/views.js
++++ b/gameforms-service/frontend/views.js
+@@ -51,8 +51,8 @@ function setCard(s) {
+   const game = availableGames().find(g => g.id === s.gameId);
+   const assigned = new Set(forms.map(f => f.taskId));
+   const available = state.tasks.filter(t => t.gameId === s.gameId && t.status === 'Published' && !assigned.has(t.id));
+-  return `<article class="card"><div class="card-top"><div><h3 class="card-title">Команда ${escapeHtml(s.teamId)}</h3><p class="card-sub">${escapeHtml(game?.name || `Игра #${s.gameId}`)} · Комплект #${s.id} · ${forms.length} форм</p></div>${badge(s.status)}</div>
+-    ${forms.length ? forms.map(f => `<div class="form-row"><div class="form-left"><strong>Форма #${f.id}</strong><span class="muted">${escapeHtml(f.taskTitle)} · задача #${f.taskId}</span>${badge(f.status)}</div><div class="form-controls">${s.status === 'Created' ? `<button class="mini warn" data-action="delete-form" data-id="${f.id}">Удалить форму</button>` : ''}${f.status === 'Created' && s.status === 'Created' ? `<button class="mini" data-action="prepare-form" data-id="${f.id}">Подготовить</button>` : ''}${f.status === 'Prepared' && s.status === 'Prepared' ? `<button class="mini" data-action="print-form" data-id="${f.id}">Печать</button>` : ''}</div></div>`).join('') : '<p class="card-body">Формы не добавлены. Назначьте опубликованную задачу ниже.</p>'}
++  return `<article class="card" data-set-id="${s.id}"><div class="card-top"><div><h3 class="card-title">Команда ${escapeHtml(s.teamId)}</h3><p class="card-sub">${escapeHtml(game?.name || `Игра #${s.gameId}`)} · Комплект #${s.id} · ${forms.length} форм</p></div>${badge(s.status)}</div>
++    ${forms.length ? forms.map(f => `<div class="form-row" data-form-id="${f.id}"><div class="form-left"><strong>Форма #${f.id}</strong><span class="muted">${escapeHtml(f.taskTitle)} · задача #${f.taskId}</span>${badge(f.status)}</div><div class="form-controls">${s.status === 'Created' ? `<button class="mini warn" data-action="delete-form" data-id="${f.id}">Удалить форму</button>` : ''}${f.status === 'Created' && s.status === 'Created' ? `<button type="button" class="mini" data-action="prepare-form" data-id="${f.id}">Подготовить</button>` : ''}${f.status === 'Prepared' && s.status === 'Prepared' ? `<button class="mini" data-action="print-form" data-id="${f.id}">Печать</button>` : ''}</div></div>`).join('') : '<p class="card-body">Формы не добавлены. Назначьте опубликованную задачу ниже.</p>'}
+     ${s.status === 'Created' ? `<div class="add-form"><select class="form-task-select" data-set="${s.id}" aria-label="Задача для набора ${s.id}"><option value="">Выберите задачу</option>${available.map(t => `<option value="${t.id}">${escapeHtml(t.title)}</option>`).join('')}</select><button class="mini" data-action="add-form" data-id="${s.id}" ${available.length ? '' : 'disabled'}>＋ Добавить форму</button></div>` : ''}
+     <div class="card-actions">${s.status === 'Created' ? `<button class="mini accent" data-action="prepare-set" data-id="${s.id}">Подготовить комплект</button>` : ''}${s.status === 'Prepared' ? `<button class="mini accent" data-action="print-set" data-id="${s.id}">Напечатать комплект</button>` : ''}${s.status === 'Printed' ? `<button class="mini accent" data-action="issue-set" data-id="${s.id}">Выдать команде →</button>` : ''}${['Printed', 'Issued'].includes(s.status) ? `<button class="mini" data-action="print-view" data-id="${s.id}">Лист для печати ↗</button>` : ''}</div></article>`;
+ }
+@@ -87,6 +87,38 @@ async function printView(id) {
+     toast('Не удалось подготовить лист печати: ' + error.message, true);
+   }
+ }
++// Статусные операции не должны очищать списки и заново загружать весь dashboard.
++function preserveScroll(callback) {
++  const left = window.scrollX || 0;
++  const top = window.scrollY || 0;
++  callback();
++  if (typeof window.scrollTo === 'function') window.scrollTo(left, top);
++}
++function renderPreservingScroll() { preserveScroll(render); }
++
++function updateFormRow(form, button) {
++  const row = button?.closest?.('.form-row');
++  if (!row) { renderPreservingScroll(); return; }
++  preserveScroll(() => {
++    const statusBadge = row.querySelector('.badge');
++    if (statusBadge) statusBadge.outerHTML = badge(form.status);
++    if (form.status !== 'Created') {
++      const prepareButton = row.querySelector('[data-action="prepare-form"]');
++      if (prepareButton && typeof prepareButton.remove === 'function') prepareButton.remove();
++    }
++    if (form.status !== 'Prepared') {
++      const printButton = row.querySelector('[data-action="print-form"]');
++      if (printButton && typeof printButton.remove === 'function') printButton.remove();
++    }
++  });
++}
++
++function updateSetCard(set, button) {
++  const card = button?.closest?.(`article[data-set-id="${set.id}"]`);
++  if (!card) { renderPreservingScroll(); return; }
++  preserveScroll(() => { card.outerHTML = setCard(set); });
++}
++
+ async function run(action, id, button) {
+   if (action === 'show-game') { state.selectedGame = state.selectedGame === id ? null : id; render(); return; }
+   if (action === 'show-task') { state.selectedTask = state.selectedTask === id ? null : id; render(); return; }
+@@ -110,6 +142,7 @@ async function run(action, id, button) {
+     'prepare-set': `/formsets/${id}/prepare`, 'print-set': `/formsets/${id}/print`, 'issue-set': `/formsets/${id}/issue`
+   };
+   let affectedSetId = null;
++  let updated = null;
+   if (action === 'add-form') {
+     const select = document.querySelector(`.form-task-select[data-set="${id}"]`);
+     if (!select?.value) throw new Error('Выберите задачу для формы.');
+@@ -121,12 +154,43 @@ async function run(action, id, button) {
+     await api(`/forms/${id}`, 'DELETE');
+     affectedSetId = form.formSetId;
+   } else if (routes[action]) {
+-    await api(routes[action], 'POST');
++    updated = await api(routes[action], 'POST');
+     if (action.endsWith('-set')) affectedSetId = id;
+     else if (action === 'prepare-form' || action === 'print-form') {
+       const form = Object.values(state.details).flatMap(detail => detail.forms || []).find(item => item.id === id);
+       affectedSetId = form?.formSetId ?? null;
+     }
+   } else return;
++
++  // Ответы статусных маршрутов содержат новый status. Применяем его к
++  // затронутому комплекту/форме, не очищая state.sets и не сбрасывая фильтры.
++  if (updated && ['prepare-form', 'print-form', 'prepare-set', 'print-set', 'issue-set'].includes(action)) {
++    let updatedLocally = false;
++    if (action.endsWith('-form')) {
++      const form = Object.values(state.details).flatMap(detail => detail.forms || []).find(item => item.id === id);
++      if (form) {
++        Object.assign(form, updated);
++        updateFormRow(form, button);
++        updatedLocally = true;
++      }
++    } else {
++      const set = state.sets.find(item => item.id === id);
++      if (set) {
++        Object.assign(set, updated);
++        const forms = state.details[id]?.forms || [];
++        if (action === 'prepare-set') forms.forEach(form => { form.status = 'Prepared'; });
++        if (action === 'print-set') forms.forEach(form => { form.status = 'Printed'; });
++        updateSetCard(set, button);
++        updatedLocally = true;
++      }
++    }
++    if (updatedLocally) {
++      toast(action === 'prepare-form' ? 'Форма подготовлена.' : 'Готово! Изменения сохранены.');
++      return;
++    }
++  }
++
++  // Добавление/удаление формы и остальные операции по-прежнему обновляются
++  // через существующий refresh; для них нужны новые данные о составе набора.
+   toast('Готово! Изменения сохранены.'); await refresh(affectedSetId);
+ }
+diff --git a/gameforms-service/frontend/tests/organizer-auth.test.js b/gameforms-service/frontend/tests/organizer-auth.test.js
+new file mode 100644
+index 0000000..b8cca8b
+--- /dev/null
++++ b/gameforms-service/frontend/tests/organizer-auth.test.js
+@@ -0,0 +1,146 @@
++'use strict';
++
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const fs = require('node:fs');
++const path = require('node:path');
++const vm = require('node:vm');
++
++const source = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
++
++function reply(status, data) {
++  return {
++    ok: status >= 200 && status < 300,
++    status,
++    headers: { get: () => null },
++    json: async () => data,
++  };
++}
++
++function makeHarness(handler, initialKey = '') {
++  const storage = new Map();
++  if (initialKey) storage.set('gameforms.organizerApiKey', initialKey);
++  const requests = [];
++  let promptCount = 0;
++  let promptImplementation = () => '';
++  const context = {
++    console, Promise, URLSearchParams, Map, Set, Object, Array, String, Number, JSON, Math, Date, RegExp,
++    sessionStorage: {
++      getItem: (key) => storage.get(key) || null,
++      setItem: (key, value) => storage.set(key, String(value)),
++      removeItem: (key) => storage.delete(key),
++    },
++    window: {
++      prompt: () => { promptCount += 1; return promptImplementation(); },
++    },
++    fetch: async (url, options = {}) => {
++      const request = {
++        url,
++        method: options.method || 'GET',
++        headers: options.headers || {},
++      };
++      requests.push(request);
++      return handler(request);
++    },
++  };
++  vm.createContext(context);
++  vm.runInContext(source, context, { filename: 'gameforms-app.js' });
++  return {
++    context, requests, storage,
++    get promptCount() { return promptCount; },
++    setPrompt(implementation) { promptImplementation = implementation; },
++  };
++}
++
++test('сохранённый ключ используется для создания комплектов, а публичный GET его не получает', async () => {
++  const harness = makeHarness((request) => {
++    if (request.url === '/api/formsets/generate') {
++      return request.headers['X-Organizer-Key'] === 'saved-key'
++        ? reply(201, [{ id: 1 }]) : reply(401, { error: 'unauthorized' });
++    }
++    if (request.url === '/api/games') return reply(200, []);
++    return reply(404, { error: 'unexpected' });
++  }, 'saved-key');
++  harness.setPrompt(() => 'must-not-be-used');
++
++  await vm.runInContext("api('/formsets/generate', 'POST', { gameId: 2, teamIds: ['team-1'] })", harness.context);
++  await vm.runInContext("api('/games')", harness.context);
++
++  assert.equal(harness.promptCount, 0);
++  const generate = harness.requests.find((request) => request.url === '/api/formsets/generate');
++  const games = harness.requests.find((request) => request.url === '/api/games');
++  assert.equal(generate.headers['X-Organizer-Key'], 'saved-key');
++  assert.equal(Object.hasOwn(games.headers, 'X-Organizer-Key'), false);
++  assert.equal(harness.storage.get('gameforms.organizerApiKey'), 'saved-key');
++});
++
++test('три параллельных 401 при создании комплектов открывают один диалог', async () => {
++  const harness = makeHarness((request) => {
++    return request.headers['X-Organizer-Key'] === 'new-key'
++      ? reply(201, [{ id: 1 }]) : reply(401, { error: 'unauthorized' });
++  });
++  harness.setPrompt(() => 'new-key');
++
++  await vm.runInContext(`Promise.all([
++    api('/formsets/generate', 'POST', { gameId: 2, teamIds: ['team-1'] }),
++    api('/formsets/generate', 'POST', { gameId: 2, teamIds: ['team-2'] }),
++    api('/formsets/generate', 'POST', { gameId: 2, teamIds: ['team-3'] })
++  ])`, harness.context);
++
++  assert.equal(harness.promptCount, 1);
++  assert.equal(harness.requests.length, 6);
++  assert.equal(harness.requests.slice(0, 3).every((request) => !request.headers['X-Organizer-Key']), true);
++  assert.equal(harness.requests.slice(3).every((request) => request.headers['X-Organizer-Key'] === 'new-key'), true);
++  assert.equal(harness.storage.get('gameforms.organizerApiKey'), 'new-key');
++});
++
++test('отклонённый сохранённый ключ заменяется одним новым значением', async () => {
++  const harness = makeHarness((request) => {
++    return request.headers['X-Organizer-Key'] === 'new-key'
++      ? reply(201, [{ id: 1 }]) : reply(401, { error: 'unauthorized' });
++  }, 'old-key');
++  harness.setPrompt(() => 'new-key');
++
++  await vm.runInContext("api('/formsets/generate', 'POST', { gameId: 2, teamIds: ['team-1'] })", harness.context);
++
++  assert.equal(harness.promptCount, 1);
++  assert.deepEqual(harness.requests.map((request) => request.headers['X-Organizer-Key']), ['old-key', 'new-key']);
++  assert.equal(harness.storage.get('gameforms.organizerApiKey'), 'new-key');
++});
++
++test('403 не запускает бесконечную цепочку повторов и диалогов', async () => {
++  const harness = makeHarness(() => reply(403, { error: 'forbidden' }));
++  harness.setPrompt(() => 'wrong-key');
++
++  await assert.rejects(
++    vm.runInContext("api('/formsets/generate', 'POST', { gameId: 2, teamIds: ['team-1'] })", harness.context),
++    /forbidden/,
++  );
++  assert.equal(harness.promptCount, 1);
++  assert.equal(harness.requests.length, 2);
++  assert.equal(harness.storage.has('gameforms.organizerApiKey'), false);
++});
++
++test('запоздавшие 401 после отмены диалога не открывают новые окна', async () => {
++  const pending = [];
++  const harness = makeHarness(() => new Promise((resolve) => pending.push(resolve)));
++  harness.setPrompt(() => '');
++  const calls = [
++    vm.runInContext("api('/formsets/generate', 'POST', { gameId: 2, teamIds: ['team-1'] })", harness.context),
++    vm.runInContext("api('/formsets/generate', 'POST', { gameId: 2, teamIds: ['team-2'] })", harness.context),
++    vm.runInContext("api('/formsets/generate', 'POST', { gameId: 2, teamIds: ['team-3'] })", harness.context),
++  ];
++  const settled = Promise.allSettled(calls);
++  assert.equal(pending.length, 3);
++  const unauthorized = () => reply(401, { error: 'unauthorized' });
++
++  pending[0](unauthorized());
++  await new Promise((resolve) => setImmediate(resolve));
++  pending[1](unauthorized());
++  pending[2](unauthorized());
++  const results = await settled;
++
++  assert.equal(harness.promptCount, 1);
++  assert.equal(harness.requests.length, 3);
++  assert.equal(results.every((result) => result.status === 'rejected'), true);
++});
+diff --git a/checking-service/frontend/tests/organizer-auth.test.js b/checking-service/frontend/tests/organizer-auth.test.js
+new file mode 100644
+index 0000000..7dcd1a3
+--- /dev/null
++++ b/checking-service/frontend/tests/organizer-auth.test.js
+@@ -0,0 +1,133 @@
++'use strict';
++
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const fs = require('node:fs');
++const path = require('node:path');
++const vm = require('node:vm');
++
++const frontendDir = path.join(__dirname, '..');
++const source = ['app.js', 'demo.js', 'participants.js']
++  .map((file) => fs.readFileSync(path.join(frontendDir, file), 'utf8')).join('\n');
++
++function reply(status, data) {
++  return {
++    ok: status >= 200 && status < 300,
++    status,
++    json: async () => data,
++  };
++}
++
++function makeHarness(handler, initialKey = '') {
++  const storage = new Map();
++  if (initialKey) storage.set('session:verdict.organizerApiKey', initialKey);
++  const requests = [];
++  let promptCount = 0;
++  let promptImplementation = () => '';
++  const context = {
++    console, Promise, URLSearchParams, Map, Set, Object, Array, String, Number, JSON, Math, Date, RegExp,
++    FormData: class FakeFormData {},
++    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
++    sessionStorage: {
++      getItem: (key) => storage.get(`session:${key}`) || null,
++      setItem: (key, value) => storage.set(`session:${key}`, String(value)),
++      removeItem: (key) => storage.delete(`session:${key}`),
++    },
++    window: {
++      prompt: () => { promptCount += 1; return promptImplementation(); },
++    },
++    document: {},
++    fetch: async (url, options = {}) => {
++      const request = {
++        url,
++        method: options.method || 'GET',
++        headers: options.headers || {},
++      };
++      requests.push(request);
++      return handler(request);
++    },
++  };
++  vm.createContext(context);
++  vm.runInContext(source, context, { filename: 'verdict-frontend.js' });
++  // loadOrganizer's rendering is irrelevant to this auth regression test.
++  vm.runInContext(`state.user = { name: 'org', role: 'organizer' };
++    showView = () => {};
++    updateDemoInfo = () => {};
++    renderOrganizer = () => {};
++    toast = () => {};`, context);
++  return {
++    context, requests, storage,
++    get promptCount() { return promptCount; },
++    setPrompt(implementation) { promptImplementation = implementation; },
++  };
++}
++
++function organizerResponse(request, expectedKey = 'secret-key') {
++  if (request.headers['X-Organizer-Key'] !== expectedKey) {
++    return reply(401, { error: 'unauthorized' });
++  }
++  if (request.url === '/api/judges') return reply(200, []);
++  if (request.url.startsWith('/api/checks/queue')) return reply(200, []);
++  if (request.url.startsWith('/api/results')) {
++    return reply(200, { items: [], page: 1, pageSize: 100, totalCount: 0 });
++  }
++  return reply(404, { error: 'unexpected' });
++}
++
++test('вход организатора с тремя параллельными 401 запрашивает ключ один раз', async () => {
++  const harness = makeHarness(organizerResponse);
++  harness.setPrompt(() => 'secret-key');
++
++  await vm.runInContext('loadOrganizer()', harness.context);
++
++  assert.equal(harness.promptCount, 1);
++  assert.equal(harness.requests.length, 6);
++  assert.equal(harness.requests.slice(0, 3).every((request) => !request.headers['X-Organizer-Key']), true);
++  assert.equal(harness.requests.slice(3).every((request) => request.headers['X-Organizer-Key'] === 'secret-key'), true);
++  assert.equal(harness.storage.get('session:verdict.organizerApiKey'), 'secret-key');
++
++  // Следующее обновление данных использует тот же ключ, без нового диалога.
++  await vm.runInContext('loadOrganizer()', harness.context);
++  assert.equal(harness.promptCount, 1);
++  assert.equal(harness.requests.slice(6).every((request) => request.headers['X-Organizer-Key'] === 'secret-key'), true);
++});
++
++test('сохранённый организаторский ключ не запрашивается повторно', async () => {
++  const harness = makeHarness((request) => organizerResponse(request, 'saved-key'), 'saved-key');
++  harness.setPrompt(() => 'must-not-be-used');
++
++  await vm.runInContext('loadOrganizer()', harness.context);
++
++  assert.equal(harness.promptCount, 0);
++  assert.equal(harness.requests.length, 3);
++  assert.equal(harness.requests.every((request) => request.headers['X-Organizer-Key'] === 'saved-key'), true);
++});
++
++test('403 после повтора очищает ключ и не открывает последовательные диалоги', async () => {
++  const harness = makeHarness(() => reply(403, { error: 'forbidden' }));
++  harness.setPrompt(() => 'wrong-key');
++
++  await assert.rejects(vm.runInContext("api('/judges')", harness.context), /forbidden/);
++
++  assert.equal(harness.promptCount, 1);
++  assert.equal(harness.requests.length, 2);
++  assert.equal(harness.storage.has('session:verdict.organizerApiKey'), false);
++});
++
++test('запоздавшие 401 после отмены входа не открывают последовательные диалоги', async () => {
++  const pending = [];
++  const harness = makeHarness(() => new Promise((resolve) => pending.push(resolve)));
++  harness.setPrompt(() => '');
++  const loading = vm.runInContext('loadOrganizer()', harness.context);
++  assert.equal(pending.length, 3);
++  const unauthorized = () => reply(401, { error: 'unauthorized' });
++
++  pending[0](unauthorized());
++  await new Promise((resolve) => setImmediate(resolve));
++  pending[1](unauthorized());
++  pending[2](unauthorized());
++  await loading;
++
++  assert.equal(harness.promptCount, 1);
++  assert.equal(harness.requests.length, 3);
++});

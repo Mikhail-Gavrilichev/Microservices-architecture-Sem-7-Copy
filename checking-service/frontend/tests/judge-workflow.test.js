@@ -275,6 +275,8 @@ test('выход очищает данные предыдущей команды
   assert.equal(tab.run('Object.keys(state.photoHistory).length'), 0);
   assert.equal(tab.$('#subList').innerHTML, '');
   assert.equal(tab.run("sessionStorage.getItem('verdict.teamApiKey')"), null);
+  assert.equal(tab.run("sessionStorage.getItem('verdict.organizerApiKey')"), null);
+  assert.equal(tab.run("sessionStorage.getItem('verdict.judgeApiKey')"), null);
 });
 
 function deferredServer() {
@@ -590,4 +592,92 @@ test('периодический тик сверяется с сервером �
   await tab.tickTimers();
   assert.equal(tab.run("state.allPool.some((i) => i.key === 'check-9')"), false);
   assert.equal(tab.run('state.myChecks.length'), 0);
+});
+
+/* ------------------------------------------------------------------ *
+ * Назначение судьи: validation и восстановление disabled после запроса.
+ * ------------------------------------------------------------------ */
+
+function makeQueueAssignButton() {
+  const button = { dataset: { queue: 'assign', id: '9' }, disabled: false };
+  button.closest = (selector) => (selector === '[data-queue]' ? button : null);
+  return button;
+}
+
+test('назначение без выбранного жюри не отправляет запрос и не блокирует кнопку', async () => {
+  const server = createServer();
+  const tab = openTab(server);
+  const button = makeQueueAssignButton();
+  tab.$('#assignJudge').value = '';
+
+  await tab.listeners.click[0]({ target: button });
+
+  assert.equal(button.disabled, false);
+  assert.equal(server.requests.filter((request) => request.url === '/api/checks/9/assign').length, 0);
+  assert.match(tab.$('#toast').textContent, /Сначала выберите жюри/);
+});
+
+test('кнопка назначения доступна после API-ошибки и после успешного повтора', async () => {
+  const server = createServer();
+  const originalFetch = server.fetch;
+  let shouldFail = true;
+  const reply = (status, data) => ({ ok: status < 400, status, json: async () => data });
+  server.fetch = async (url, options = {}) => {
+    if (url === '/api/checks/9/assign') {
+      server.requests.push({
+        url, method: options.method, headers: options.headers || {},
+        body: JSON.parse(options.body),
+      });
+      return shouldFail
+        ? reply(500, { error: 'assignment failed' })
+        : reply(200, { id: 9, status: 'Assigned' });
+    }
+    return originalFetch(url, options);
+  };
+  const tab = openTab(server);
+  const button = makeQueueAssignButton();
+  const click = tab.listeners.click[0];
+  tab.$('#assignJudge').value = '5';
+
+  await click({ target: button });
+  assert.equal(button.disabled, false);
+  assert.match(tab.$('#toast').textContent, /assignment failed/);
+
+  shouldFail = false;
+  await click({ target: button });
+  const assignments = server.requests.filter((request) => request.url === '/api/checks/9/assign');
+  assert.equal(assignments.length, 2);
+  assert.deepEqual(assignments[1].body, { judgeId: 5 });
+  assert.equal(button.disabled, false);
+  assert.match(tab.$('#toast').textContent, /Готово/);
+});
+
+test('повторный клик во время назначения не создаёт второй запрос', async () => {
+  const server = createServer();
+  const originalFetch = server.fetch;
+  let assignmentCalls = 0;
+  let resolveAssignment;
+  const reply = (status, data) => ({ ok: status < 400, status, json: async () => data });
+  server.fetch = async (url, options = {}) => {
+    if (url === '/api/checks/9/assign') {
+      assignmentCalls += 1;
+      server.requests.push({ url, method: options.method, headers: options.headers || {}, body: JSON.parse(options.body) });
+      return new Promise((resolve) => {
+        resolveAssignment = () => resolve(reply(200, { id: 9, status: 'Assigned' }));
+      });
+    }
+    return originalFetch(url, options);
+  };
+  const tab = openTab(server);
+  const button = makeQueueAssignButton();
+  const click = tab.listeners.click[0];
+  tab.$('#assignJudge').value = '5';
+
+  const first = click({ target: button });
+  const second = click({ target: button });
+  assert.equal(assignmentCalls, 1);
+  assert.equal(button.disabled, true);
+  resolveAssignment();
+  await Promise.all([first, second]);
+  assert.equal(button.disabled, false);
 });

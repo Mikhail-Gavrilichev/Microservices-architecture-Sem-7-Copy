@@ -16,30 +16,81 @@ function toast(message, error = false) {
 }
 let organizerApiKey = sessionStorage.getItem('gameforms.organizerApiKey') || '';
 let organizerKeyPrompt = null;
+let organizerAuthCycle = 0;
 let refreshSequence = 0;
 let gameLoadSequence = 0;
 let taskLoadSequence = 0;
 let setLoadSequence = 0;
 
-async function apiRaw(path, method = 'GET', body, retriedAuth = false) {
+function clearOrganizerApiKey() {
+  organizerApiKey = '';
+  sessionStorage.removeItem('gameforms.organizerApiKey');
+}
+
+// Ключ нужен только защищённым маршрутам. Публичные списки не должны получать
+// секрет просто потому, что он уже сохранён в sessionStorage.
+function requiresOrganizerKey(path, method) {
+  const route = path.split('?')[0];
+  const verb = method.toUpperCase();
+  if (route === '/tasks' || route.startsWith('/tasks/')) return true;
+  if (route === '/games') return verb === 'POST';
+  if (route.startsWith('/games/')) return verb !== 'GET';
+  if (route === '/forms') return verb === 'POST';
+  if (route.startsWith('/forms/')) return verb !== 'GET';
+  if (route === '/formsets/generate') return verb === 'POST';
+  if (route.startsWith('/formsets/')) {
+    if (verb === 'GET') return /\/print\/?$/.test(route);
+    return true;
+  }
+  return false;
+}
+
+// Один диалог на параллельные 401. Промис создаётся до вызова prompt(), поэтому
+// все ожидания получают один и тот же результат, а не открывают диалог заново.
+function requestOrganizerKey(requestCycle = organizerAuthCycle) {
+  if (organizerApiKey) return Promise.resolve(organizerApiKey);
+  if (organizerKeyPrompt) return organizerKeyPrompt;
+  // Ответ запроса, начатого до завершившегося диалога, не должен
+  // открывать следующий диалог. Новый запрос после ошибки может начать следующий цикл.
+  if (requestCycle !== organizerAuthCycle) return Promise.resolve('');
+  organizerAuthCycle += 1;
+  let prompt;
+  prompt = (async () => {
+    try {
+      const key = await Promise.resolve().then(() => window.prompt(
+        'Введите ключ организатора для доступа к задачам и комплектам.'));
+      if (!key) return '';
+      organizerApiKey = key;
+      sessionStorage.setItem('gameforms.organizerApiKey', key);
+      return key;
+    } catch {
+      return '';
+    } finally {
+      if (organizerKeyPrompt === prompt) organizerKeyPrompt = null;
+    }
+  })();
+  organizerKeyPrompt = prompt;
+  return prompt;
+}
+
+async function apiRaw(path, method = 'GET', body, retriedAuth = false, authCycle = organizerAuthCycle) {
+  const protectedRequest = requiresOrganizerKey(path, method);
   const headers = body === undefined ? {} : { 'Content-Type': 'application/json' };
-  if (organizerApiKey) headers['X-Organizer-Key'] = organizerApiKey;
+  const usedKey = protectedRequest ? organizerApiKey : '';
+  if (usedKey) headers['X-Organizer-Key'] = usedKey;
   const response = await fetch('/api' + path, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (response.status === 401 && !retriedAuth) {
-    if (!organizerKeyPrompt) organizerKeyPrompt = Promise.resolve(window.prompt('Введите ключ организатора для доступа к задачам.'));
-    const key = organizerApiKey || await organizerKeyPrompt;
-    organizerKeyPrompt = null;
-    if (key) {
-      organizerApiKey = key;
-      sessionStorage.setItem('gameforms.organizerApiKey', key);
-      return apiRaw(path, method, body, true);
-    }
+  const authError = protectedRequest && (response.status === 401 || response.status === 403);
+  if (authError && !retriedAuth) {
+    // Не повторяем запрос с уже отклонённым ключом. Если ключ был заменён
+    // параллельным запросом, его не очищаем.
+    if (usedKey && organizerApiKey === usedKey) clearOrganizerApiKey();
+    const key = await requestOrganizerKey(authCycle);
+    if (key) return apiRaw(path, method, body, true, authCycle);
   }
-  if (response.status === 401 && retriedAuth) {
-    organizerApiKey = '';
-    sessionStorage.removeItem('gameforms.organizerApiKey');
+  if (authError && retriedAuth && (!usedKey || organizerApiKey === usedKey)) {
+    clearOrganizerApiKey();
   }
   let data; try { data = await response.json(); } catch { data = null; }
   if (!response.ok) {

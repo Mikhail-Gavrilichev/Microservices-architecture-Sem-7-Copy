@@ -1,0 +1,5 @@
+Node: v20.20.2
+npm: 10.8.2
+dotnet: unavailable (command not found)
+docker: unavailable
+Browser E2E: not run (no browser executable found)

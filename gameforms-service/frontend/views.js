@@ -51,8 +51,8 @@ function setCard(s) {
   const game = availableGames().find(g => g.id === s.gameId);
   const assigned = new Set(forms.map(f => f.taskId));
   const available = state.tasks.filter(t => t.gameId === s.gameId && t.status === 'Published' && !assigned.has(t.id));
-  return `<article class="card"><div class="card-top"><div><h3 class="card-title">Команда ${escapeHtml(s.teamId)}</h3><p class="card-sub">${escapeHtml(game?.name || `Игра #${s.gameId}`)} · Комплект #${s.id} · ${forms.length} форм</p></div>${badge(s.status)}</div>
-    ${forms.length ? forms.map(f => `<div class="form-row"><div class="form-left"><strong>Форма #${f.id}</strong><span class="muted">${escapeHtml(f.taskTitle)} · задача #${f.taskId}</span>${badge(f.status)}</div><div class="form-controls">${s.status === 'Created' ? `<button class="mini warn" data-action="delete-form" data-id="${f.id}">Удалить форму</button>` : ''}${f.status === 'Created' && s.status === 'Created' ? `<button class="mini" data-action="prepare-form" data-id="${f.id}">Подготовить</button>` : ''}${f.status === 'Prepared' && s.status === 'Prepared' ? `<button class="mini" data-action="print-form" data-id="${f.id}">Печать</button>` : ''}</div></div>`).join('') : '<p class="card-body">Формы не добавлены. Назначьте опубликованную задачу ниже.</p>'}
+  return `<article class="card" data-set-id="${s.id}"><div class="card-top"><div><h3 class="card-title">Команда ${escapeHtml(s.teamId)}</h3><p class="card-sub">${escapeHtml(game?.name || `Игра #${s.gameId}`)} · Комплект #${s.id} · ${forms.length} форм</p></div>${badge(s.status)}</div>
+    ${forms.length ? forms.map(f => `<div class="form-row" data-form-id="${f.id}"><div class="form-left"><strong>Форма #${f.id}</strong><span class="muted">${escapeHtml(f.taskTitle)} · задача #${f.taskId}</span>${badge(f.status)}</div><div class="form-controls">${s.status === 'Created' ? `<button class="mini warn" data-action="delete-form" data-id="${f.id}">Удалить форму</button>` : ''}${f.status === 'Created' && s.status === 'Created' ? `<button type="button" class="mini" data-action="prepare-form" data-id="${f.id}">Подготовить</button>` : ''}${f.status === 'Prepared' && s.status === 'Prepared' ? `<button class="mini" data-action="print-form" data-id="${f.id}">Печать</button>` : ''}</div></div>`).join('') : '<p class="card-body">Формы не добавлены. Назначьте опубликованную задачу ниже.</p>'}
     ${s.status === 'Created' ? `<div class="add-form"><select class="form-task-select" data-set="${s.id}" aria-label="Задача для набора ${s.id}"><option value="">Выберите задачу</option>${available.map(t => `<option value="${t.id}">${escapeHtml(t.title)}</option>`).join('')}</select><button class="mini" data-action="add-form" data-id="${s.id}" ${available.length ? '' : 'disabled'}>＋ Добавить форму</button></div>` : ''}
     <div class="card-actions">${s.status === 'Created' ? `<button class="mini accent" data-action="prepare-set" data-id="${s.id}">Подготовить комплект</button>` : ''}${s.status === 'Prepared' ? `<button class="mini accent" data-action="print-set" data-id="${s.id}">Напечатать комплект</button>` : ''}${s.status === 'Printed' ? `<button class="mini accent" data-action="issue-set" data-id="${s.id}">Выдать команде →</button>` : ''}${['Printed', 'Issued'].includes(s.status) ? `<button class="mini" data-action="print-view" data-id="${s.id}">Лист для печати ↗</button>` : ''}</div></article>`;
 }
@@ -87,6 +87,38 @@ async function printView(id) {
     toast('Не удалось подготовить лист печати: ' + error.message, true);
   }
 }
+// Статусные операции не должны очищать списки и заново загружать весь dashboard.
+function preserveScroll(callback) {
+  const left = window.scrollX || 0;
+  const top = window.scrollY || 0;
+  callback();
+  if (typeof window.scrollTo === 'function') window.scrollTo(left, top);
+}
+function renderPreservingScroll() { preserveScroll(render); }
+
+function updateFormRow(form, button) {
+  const row = button?.closest?.('.form-row');
+  if (!row) { renderPreservingScroll(); return; }
+  preserveScroll(() => {
+    const statusBadge = row.querySelector('.badge');
+    if (statusBadge) statusBadge.outerHTML = badge(form.status);
+    if (form.status !== 'Created') {
+      const prepareButton = row.querySelector('[data-action="prepare-form"]');
+      if (prepareButton && typeof prepareButton.remove === 'function') prepareButton.remove();
+    }
+    if (form.status !== 'Prepared') {
+      const printButton = row.querySelector('[data-action="print-form"]');
+      if (printButton && typeof printButton.remove === 'function') printButton.remove();
+    }
+  });
+}
+
+function updateSetCard(set, button) {
+  const card = button?.closest?.(`article[data-set-id="${set.id}"]`);
+  if (!card) { renderPreservingScroll(); return; }
+  preserveScroll(() => { card.outerHTML = setCard(set); });
+}
+
 async function run(action, id, button) {
   if (action === 'show-game') { state.selectedGame = state.selectedGame === id ? null : id; render(); return; }
   if (action === 'show-task') { state.selectedTask = state.selectedTask === id ? null : id; render(); return; }
@@ -110,6 +142,7 @@ async function run(action, id, button) {
     'prepare-set': `/formsets/${id}/prepare`, 'print-set': `/formsets/${id}/print`, 'issue-set': `/formsets/${id}/issue`
   };
   let affectedSetId = null;
+  let updated = null;
   if (action === 'add-form') {
     const select = document.querySelector(`.form-task-select[data-set="${id}"]`);
     if (!select?.value) throw new Error('Выберите задачу для формы.');
@@ -121,12 +154,43 @@ async function run(action, id, button) {
     await api(`/forms/${id}`, 'DELETE');
     affectedSetId = form.formSetId;
   } else if (routes[action]) {
-    await api(routes[action], 'POST');
+    updated = await api(routes[action], 'POST');
     if (action.endsWith('-set')) affectedSetId = id;
     else if (action === 'prepare-form' || action === 'print-form') {
       const form = Object.values(state.details).flatMap(detail => detail.forms || []).find(item => item.id === id);
       affectedSetId = form?.formSetId ?? null;
     }
   } else return;
+
+  // Ответы статусных маршрутов содержат новый status. Применяем его к
+  // затронутому комплекту/форме, не очищая state.sets и не сбрасывая фильтры.
+  if (updated && ['prepare-form', 'print-form', 'prepare-set', 'print-set', 'issue-set'].includes(action)) {
+    let updatedLocally = false;
+    if (action.endsWith('-form')) {
+      const form = Object.values(state.details).flatMap(detail => detail.forms || []).find(item => item.id === id);
+      if (form) {
+        Object.assign(form, updated);
+        updateFormRow(form, button);
+        updatedLocally = true;
+      }
+    } else {
+      const set = state.sets.find(item => item.id === id);
+      if (set) {
+        Object.assign(set, updated);
+        const forms = state.details[id]?.forms || [];
+        if (action === 'prepare-set') forms.forEach(form => { form.status = 'Prepared'; });
+        if (action === 'print-set') forms.forEach(form => { form.status = 'Printed'; });
+        updateSetCard(set, button);
+        updatedLocally = true;
+      }
+    }
+    if (updatedLocally) {
+      toast(action === 'prepare-form' ? 'Форма подготовлена.' : 'Готово! Изменения сохранены.');
+      return;
+    }
+  }
+
+  // Добавление/удаление формы и остальные операции по-прежнему обновляются
+  // через существующий refresh; для них нужны новые данные о составе набора.
   toast('Готово! Изменения сохранены.'); await refresh(affectedSetId);
 }

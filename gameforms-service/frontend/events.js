@@ -9,6 +9,8 @@ document.addEventListener('click', async (event) => {
   }
   const close = event.target.closest('[data-close]'); if (close) { close.closest('dialog').close(); return; }
   const action = event.target.closest('[data-action]'); if (!action) return;
+  // Даже если кнопка окажется внутри HTML-формы, не выполняем нативную отправку.
+  event.preventDefault();
   action.disabled = true;
   try { await run(action.dataset.action, Number(action.dataset.id), action); } catch (error) { toast(error.message, true); } finally { action.disabled = false; }
 });

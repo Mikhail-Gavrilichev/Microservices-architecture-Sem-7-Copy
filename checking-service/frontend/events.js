@@ -243,20 +243,26 @@ document.addEventListener('click', async (event) => {
 
   const queueButton = event.target.closest('[data-queue]');
   if (queueButton) {
+    if (queueButton.disabled) return;
     const id = Number(queueButton.dataset.id);
+    const isAssign = queueButton.dataset.queue === 'assign';
+    let judgeId = 0;
+    if (isAssign) {
+      judgeId = Number($('#assignJudge').value);
+      // Проверяем обязательный параметр до блокировки кнопки и до fetch.
+      if (!judgeId) { toast('Сначала выберите жюри.', true); return; }
+    }
     queueButton.disabled = true;
     try {
-      if (queueButton.dataset.queue === 'assign') {
-        const judgeId = Number($('#assignJudge').value);
-        if (!judgeId) { toast('Сначала выберите жюри.', true); return; }
-        await api(`/checks/${id}/assign`, 'POST', { judgeId });
-      } else {
-        await api(`/checks/${id}/escalate`, 'POST');
-      }
+      if (isAssign) await api(`/checks/${id}/assign`, 'POST', { judgeId });
+      else await api(`/checks/${id}/escalate`, 'POST');
       await loadOrganizer();
       toast('Готово.');
     } catch (error) {
       toast(error.message, true);
+    } finally {
+      // Восстанавливаем кнопку после ошибки валидации, API или сети. На
+      // успешном loadOrganizer новый DOM уже содержит доступные кнопки.
       queueButton.disabled = false;
     }
     return;
