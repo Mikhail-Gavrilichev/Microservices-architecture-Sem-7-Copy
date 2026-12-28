@@ -51,6 +51,12 @@ public class CheckRequest
     public int Attempt { get; set; } = 1;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? AssignedAt { get; set; }
+    // Крайний срок начала проверки для назначенной, но ещё не принятой работы:
+    // AssignedAt + 10 минут при назначении, сдвигается при продлении. У Accepted/Completed
+    // проверка уже началась/завершилась — срок не действует (null). У ещё не назначенных
+    // (Queued/Escalated без судьи) срока нет. Старые строки без этого поля трактуются
+    // как AssignedAt + 10 минут (см. AssignmentTiming.EffectiveDeadline).
+    public DateTime? StartDeadlineAt { get; set; }
     public DateTime? CompletedAt { get; set; }
 }
 

@@ -21,6 +21,10 @@ builder.Services.AddHttpClient<IGameFormsClient, GameFormsClient>(client =>
 });
 builder.Services.AddScoped<IPhotoStorage, PhotoStorage>();
 builder.Services.AddScoped<ICheckDispatcher, CheckDispatcher>();
+// Серверные часы сроков назначения (в тестах подменяется управляемым TimeProvider)
+// и серверное освобождение просроченных назначений в периодическом QueueRecoveryService.
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddScoped<IAssignmentExpiryService, AssignmentExpiryService>();
 builder.Services.AddHostedService<QueueRecoveryService>(); // возобновление очереди после сбоя/перезапуска
 builder.Services.AddScoped<CheckingWorkflow>();
 builder.Services.AddControllers().AddJsonOptions(options =>

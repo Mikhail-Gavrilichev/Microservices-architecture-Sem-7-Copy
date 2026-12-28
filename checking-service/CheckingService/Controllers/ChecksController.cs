@@ -92,6 +92,17 @@ public class ChecksController(AppDbContext db, CheckingWorkflow workflow) : Cont
         return await ViewCheck(id);
     }
 
+    // Продление срока начала проверки: только назначенный судья (в Keys — по его ключу).
+    [RequireJudgeKey]
+    [HttpPost("{id:int}/extend")]
+    public async Task<IActionResult> Extend(int id, JudgeActionRequest request)
+    {
+        var judgeId = EffectiveJudgeId(request.JudgeId, out var mismatch);
+        if (mismatch) return JudgeMismatch(request.JudgeId);
+        await workflow.ExtendStartDeadline(id, judgeId);
+        return await ViewCheck(id);
+    }
+
     [RequireJudgeKey]
     [HttpPost("{id:int}/decline")]
     public async Task<IActionResult> Decline(int id, JudgeActionRequest request)

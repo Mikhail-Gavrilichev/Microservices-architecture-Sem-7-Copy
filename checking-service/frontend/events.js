@@ -12,6 +12,7 @@ $('#noBtn').addEventListener('click', () => decide(false));
 $('#prevBtn').addEventListener('click', () => go(state.idx - 1));
 $('#nextBtn').addEventListener('click', () => go(state.idx + 1));
 $('#escalateBtn').addEventListener('click', passToSenior);
+$('#extendAssignmentBtn').addEventListener('click', extendAssignmentTime);
 $('#judgeTaskFilter').addEventListener('change', (event) => setTaskFilter(event.currentTarget.value));
 $('#queueTaskFilter').addEventListener('change', async (event) => {
   state.queueTaskId = Number(event.currentTarget.value) || null;

@@ -14,8 +14,12 @@ public class BusinessException(int code, string message) : Exception(message)
 // Бизнес-логика проверки работ. Файлы, HTTP к сервису форм и очередь жюри вынесены
 // в IPhotoStorage, IGameFormsClient и ICheckDispatcher.
 public partial class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGameFormsClient forms, ICheckDispatcher dispatcher,
-    ILogger<CheckingWorkflow> logger)
+    ILogger<CheckingWorkflow> logger, TimeProvider? timeProvider = null)
 {
+    // Серверные часы для сроков назначения/начала проверки. В тестах подставляется
+    // управляемый TimeProvider, чтобы не ждать реальные 10 минут.
+    private DateTime ClockNow() => (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+
     private static BusinessException Bad(string message) => new(400, message);
     private static BusinessException Missing(string name) => new(404, $"{name} не найден(а).");
     private static BusinessException Conflict(string message) => new(409, message);
@@ -44,15 +48,25 @@ public partial class CheckingWorkflow(AppDbContext db, IPhotoStorage photos, IGa
     };
 
 
-    public static object JudgeView(CheckRequest c) => new
+    public static object JudgeView(CheckRequest c)
     {
-        c.Id, c.SubmissionId, c.JudgeId, c.Status, c.CreatedAt, c.AssignedAt, c.CompletedAt,
-        c.ModeratorComment, c.Attempt,
-        c.Submission.GameName, c.Submission.GameId, c.Submission.FormId, c.Submission.TaskId,
-        c.Submission.TaskCondition, c.Submission.Answer, c.Submission.CorrectAnswer,
-        c.Submission.IsManual, c.Submission.ManualNote,
-        PhotoUrl = c.Submission.PhotoPath == null ? null : $"/api/checks/{c.Id}/photo"
-    };
+        // Действующий срок освобождения отдаём только для ещё не начатой проверки;
+        // у принятых/завершённых работ таймер больше не действует (null). ServerNow —
+        // серверное время этого ответа: клиент по нему калибрует обратный отсчёт,
+        // а не доверяет только часам браузера. Для старых строк срок выводится из AssignedAt.
+        var awaitingStart = AssignmentTiming.AwaitingStart(c.Status, c.JudgeId);
+        return new
+        {
+            c.Id, c.SubmissionId, c.JudgeId, c.Status, c.CreatedAt, c.AssignedAt, c.CompletedAt,
+            c.ModeratorComment, c.Attempt,
+            StartDeadlineAt = awaitingStart ? AssignmentTiming.EffectiveDeadline(c) : null,
+            ServerNow = DateTime.UtcNow,
+            c.Submission.GameName, c.Submission.GameId, c.Submission.FormId, c.Submission.TaskId,
+            c.Submission.TaskCondition, c.Submission.Answer, c.Submission.CorrectAnswer,
+            c.Submission.IsManual, c.Submission.ManualNote,
+            PhotoUrl = c.Submission.PhotoPath == null ? null : $"/api/checks/{c.Id}/photo"
+        };
+    }
 
     public Task<IssuedForm[]> IssuedForms(int? id = null, string? teamId = null, int? gameId = null,
         int? taskId = null, CancellationToken cancellationToken = default) =>

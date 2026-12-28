@@ -63,6 +63,13 @@ const state = {
   photoSelectSeq: 0,
   serverOk: true,       // доступен ли backend (иначе работают только тестовые работы)
   sessionGeneration: 0, // поколение сессии: ответы загрузок применяются только к своей сессии
+  assignmentTimerId: null, // интервал обратного отсчёта до автоматического освобождения работы
+  assignmentVisibilityBound: false,
+  assignmentWarned: {}, // ключ периода (работа+дедлайн) -> предупреждение уже показано один раз
+  assignmentRefreshInFlight: {},
+  assignmentExtendInFlight: {},
+  serverWorkSeq: 0,     // порядковый номер запроса работ: устаревший ответ не воскрешает снятую работу
+  lastServerWorkAt: 0,  // время последнего успешного запроса своих работ (троттлинг опроса)
 };
 
 /* --------------------------------------------------------------- утилиты */
@@ -217,6 +224,19 @@ function clearSessionData() {
   state.pendingPhoto = null;
   state.pendingFile = null;
   state.photoHistory = {};
+  if (state.assignmentTimerId != null && typeof clearInterval === 'function') {
+    clearInterval(state.assignmentTimerId);
+  }
+  state.assignmentTimerId = null;
+  state.assignmentWarned = {};
+  state.assignmentRefreshInFlight = {};
+  state.assignmentExtendInFlight = {};
+  state.serverWorkSeq = (state.serverWorkSeq || 0) + 1;
+  state.lastServerWorkAt = 0;
+  const assignmentTimer = $('#assignmentTimer');
+  if (assignmentTimer) assignmentTimer.hidden = true;
+  const assignmentWarning = $('#assignmentWarning');
+  if (assignmentWarning) assignmentWarning.hidden = true;
   try { localStorage.removeItem(PHOTO_HISTORY_KEY); } catch { /* хранилище недоступно */ }
   const setHtml = (selector, value) => { const el = $(selector); if (el) el.innerHTML = value; };
   const setText = (selector, value) => { const el = $(selector); if (el) el.textContent = value; };

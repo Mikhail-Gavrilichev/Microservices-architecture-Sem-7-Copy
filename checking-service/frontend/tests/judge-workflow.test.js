@@ -95,6 +95,8 @@ class FakeFormData {
 function openTab(server) {
   const registry = new Map();
   const listeners = {};
+  const timers = new Map();
+  let timerSeq = 0;
   const storage = new Map([['session:verdict.organizerApiKey', 'organizer-test-key']]);
   const document = {
     querySelector(selector) {
@@ -122,6 +124,8 @@ function openTab(server) {
     FormData: FakeFormData,
     URL: { createObjectURL: () => 'blob:test', revokeObjectURL() {} },
     setTimeout: () => 0, clearTimeout: () => {},
+    setInterval: (fn, ms) => { const id = ++timerSeq; timers.set(id, { fn, ms }); return id; },
+    clearInterval: (id) => { timers.delete(id); },
     encodeURIComponent, URLSearchParams, Number, String, Object, Array, JSON, Math, Date, Promise, Error, Map, Set,
   };
   vm.createContext(context);
@@ -129,6 +133,8 @@ function openTab(server) {
   return {
     context,
     listeners,
+    timers,
+    tickTimers: async () => { for (const { fn } of [...timers.values()]) await fn(); },
     $: (selector) => document.querySelector(selector),
     run: (code) => vm.runInContext(code, context),
   };
@@ -388,4 +394,181 @@ test('организатор открывает вторую страницу р
   searchForm.elements.submissionId.value = '77';
   await searchForm.dispatch('submit');
   assert.ok(urls.some((u) => u.includes('submissionId=77') && u.includes('page=1')));
+});
+
+/* ------------------------------------------------------------------ *
+   Срок начала проверки: отсчёт, предупреждение, продление, освобождение.
+   ------------------------------------------------------------------ */
+
+function assignedCheck(overrides = {}) {
+  const now = Date.now();
+  return {
+    id: 9, status: 'Assigned', judgeId: 5, taskId: 5, formId: 101, gameId: 1, gameName: 'Игра',
+    taskCondition: 'Условие', answer: 'A', correctAnswer: 'A', photoUrl: null, attempt: 1,
+    assignedAt: new Date(now - 8 * 60 * 1000).toISOString(),
+    startDeadlineAt: new Date(now + 9 * 60 * 1000).toISOString(),
+    serverNow: new Date(now).toISOString(),
+    ...overrides,
+  };
+}
+
+async function flushAsync() {
+  for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+test('назначенная работа показывает оставшееся время; предупреждение — за 2 минуты и один раз на период', () => {
+  const tab = openTab(createServer());
+  tab.run(`state.judgeId = 5; state.myChecks = [${JSON.stringify(assignedCheck())}];
+    state.demo = []; state.decisions = {}; state.taskFilter = null; rebuildPool(); state.idx = 0; renderCheck();`);
+  assert.equal(tab.$('#assignmentTimer').hidden, false);
+  assert.match(tab.$('#assignmentTimer').textContent, /До автоматического снятия работы осталось/);
+  assert.match(tab.$('#assignmentTimer').textContent, /9:0[01]|8:5[89]/);
+  assert.equal(tab.$('#assignmentWarning').hidden, true);
+
+  const soon = new Date(Date.now() + 60 * 1000).toISOString();
+  tab.run(`state.pool[0].startDeadlineAt = ${JSON.stringify(soon)};
+    state.pool[0].check.startDeadlineAt = state.pool[0].startDeadlineAt; updateAssignmentTimer();`);
+  assert.equal(tab.$('#assignmentWarning').hidden, false);
+  assert.match(tab.$('#assignmentWarningText').textContent, /автоматически снята через (1:0[01]|0:59)/);
+  assert.equal(tab.$('#extendAssignmentBtn').disabled, false);
+
+  tab.run('updateAssignmentTimer(); updateAssignmentTimer(); updateAssignmentTimer();');
+  // Toast-предупреждение помечается один раз на конкретный дедлайн, хотя баннер виден всё окно.
+  assert.equal(tab.run('Object.keys(state.assignmentWarned).length'), 1);
+});
+
+test('кнопка «Продлить время» отправляет запрос, обновляет отсчёт и допускает новое предупреждение', async () => {
+  const server = createServer();
+  const requests = [];
+  server.fetch = async (url, options = {}) => {
+    const reply = (status, data) => ({ ok: status < 400, status, json: async () => data });
+    const body = options.body ? JSON.parse(options.body) : null;
+    requests.push({ url, method: options.method || 'GET', body });
+    if (url === '/api/checks/9/extend') {
+      const now = Date.now();
+      return reply(200, assignedCheck({
+        assignedAt: new Date(now - 10 * 60 * 1000).toISOString(),
+        startDeadlineAt: new Date(now + 10 * 60 * 1000).toISOString(),
+        serverNow: new Date(now).toISOString(),
+      }));
+    }
+    return reply(404, { error: `unexpected ${url}` });
+  };
+  const tab = openTab(server);
+  const soon = new Date(Date.now() + 60 * 1000).toISOString();
+  tab.run(`state.judgeId = 5; state.myChecks = [${JSON.stringify(assignedCheck({ startDeadlineAt: soon }))}];
+    state.demo = []; state.decisions = {}; state.taskFilter = null; rebuildPool(); state.idx = 0; renderCheck();`);
+  assert.equal(tab.$('#assignmentWarning').hidden, false);
+
+  await tab.$('#extendAssignmentBtn').dispatch('click');
+
+  const extend = requests.find((r) => r.url === '/api/checks/9/extend');
+  assert.ok(extend, 'должен уйти запрос продления');
+  assert.deepEqual(extend.body, { judgeId: 5 });
+  assert.ok(tab.run('assignmentRemainingMs(state.pool[0])') > 9 * 60 * 1000 - 5000);
+  assert.equal(tab.$('#assignmentWarning').hidden, true);
+  assert.match(tab.$('#assignmentTimer').textContent, /10:0[01]|9:59/);
+
+  const soonAgain = new Date(Date.now() + 60 * 1000).toISOString();
+  tab.run(`state.pool[0].startDeadlineAt = ${JSON.stringify(soonAgain)};
+    state.pool[0].check.startDeadlineAt = state.pool[0].startDeadlineAt; updateAssignmentTimer();`);
+  assert.equal(tab.$('#assignmentWarning').hidden, false);
+  assert.equal(tab.run('Object.keys(state.assignmentWarned).length'), 2);
+});
+
+test('истёкший срок: после серверной сверки работа исчезает из активного списка', async () => {
+  const server = createServer();
+  server.fetch = async (url) => {
+    const reply = (status, data) => ({ ok: status < 400, status, json: async () => data });
+    if (url === '/api/judges/5/checks') return reply(200, []);
+    return reply(404, { error: `unexpected ${url}` });
+  };
+  const tab = openTab(server);
+  tab.run(`state.judgeId = 5; state.myChecks = [${JSON.stringify(assignedCheck())}];
+    state.demo = []; state.decisions = {}; state.taskFilter = null; rebuildPool(); state.idx = 0; renderCheck();`);
+  const past = new Date(Date.now() - 1000).toISOString();
+  tab.run(`state.pool[0].startDeadlineAt = ${JSON.stringify(past)};
+    state.pool[0].check.startDeadlineAt = state.pool[0].startDeadlineAt; updateAssignmentTimer();`);
+  await flushAsync();
+  assert.equal(tab.run("state.allPool.some((i) => i.key === 'check-9')"), false);
+  assert.equal(tab.run('state.pool.length'), 0);
+  assert.equal(tab.$('#assignmentTimer').hidden, true);
+  assert.equal(tab.$('#assignmentWarning').hidden, true);
+});
+
+test('устаревший ответ fetchServerWork не воскрешает уже освобождённую работу', async () => {
+  const { server, pending, reply } = deferredServer();
+  const tab = openTab(server);
+  tab.run(`state.judgeId = 5; state.user = { name: 'Анна', role: 'judge' };
+    state.myChecks = []; state.allPool = []; state.pool = []; state.demo = []; state.decisions = {};`);
+  const first = tab.run('fetchServerWork()');
+  const second = tab.run('fetchServerWork()');
+  assert.equal(pending.length, 2);
+  // Сначала приходит более поздний ответ (работ снята), затем — устаревший с работой.
+  pending[1].resolve(reply(200, []));
+  await second;
+  pending[0].resolve(reply(200, [assignedCheck()]));
+  await first;
+  assert.equal(tab.run('state.myChecks.length'), 0);
+  assert.equal(tab.run("state.allPool.some((i) => i.key === 'check-9')"), false);
+});
+
+test('принятая работа не имеет отсчёта: проверка началась, таймер не действует', () => {
+  const tab = openTab(createServer());
+  const past = new Date(Date.now() - 60 * 1000).toISOString();
+  tab.run(`state.judgeId = 5; state.myChecks = [${JSON.stringify(assignedCheck({ status: 'Accepted', startDeadlineAt: past }))}];
+    state.demo = []; state.decisions = {}; state.taskFilter = null; rebuildPool(); state.idx = 0; renderCheck();`);
+  assert.equal(tab.run('assignmentDeadlineMs(state.pool[0])'), null);
+  assert.equal(tab.$('#assignmentTimer').hidden, true);
+  assert.equal(tab.$('#assignmentWarning').hidden, true);
+});
+
+test('серверный дедлайн при возвращении на экран важнее старого assignedAt', () => {
+  const tab = openTab(createServer());
+  const now = Date.now();
+  const check = assignedCheck({
+    assignedAt: new Date(now - 60 * 60 * 1000).toISOString(),
+    startDeadlineAt: new Date(now + 9 * 60 * 1000).toISOString(),
+    serverNow: new Date(now).toISOString(),
+  });
+  tab.run(`state.judgeId = 5; state.myChecks = [${JSON.stringify(check)}];
+    state.demo = []; state.decisions = {}; state.taskFilter = null; rebuildPool(); state.idx = 0; renderCheck();`);
+  assert.ok(tab.run('assignmentRemainingMs(state.pool[0])') > 8 * 60 * 1000);
+  assert.equal(tab.$('#assignmentWarning').hidden, true);
+  assert.equal(tab.run('state.pool.length'), 1);
+});
+
+test('неудачное продление после освобождения сервером удаляет работу из списка', async () => {
+  const server = createServer();
+  server.fetch = async (url, options = {}) => {
+    const reply = (status, data) => ({ ok: status < 400, status, json: async () => data });
+    if (url === '/api/checks/9/extend') return reply(409, { error: 'Работа уже назначена другому члену жюри.' });
+    if (url === '/api/judges/5/checks') return reply(200, []);
+    return reply(404, { error: `unexpected ${url}` });
+  };
+  const tab = openTab(server);
+  const soon = new Date(Date.now() + 60 * 1000).toISOString();
+  tab.run(`state.judgeId = 5; state.myChecks = [${JSON.stringify(assignedCheck({ startDeadlineAt: soon }))}];
+    state.demo = []; state.decisions = {}; state.taskFilter = null; rebuildPool(); state.idx = 0; renderCheck();`);
+  await tab.$('#extendAssignmentBtn').dispatch('click');
+  assert.equal(tab.run("state.allPool.some((i) => i.key === 'check-9')"), false);
+  assert.equal(tab.run('state.pool.length'), 0);
+});
+
+test('периодический тик сверяется с сервером и убирает снятую раньше дедлайна работу', async () => {
+  const server = createServer();
+  server.fetch = async (url) => {
+    const reply = (status, data) => ({ ok: status < 400, status, json: async () => data });
+    if (url === '/api/judges/5/checks') return reply(200, []);
+    return reply(404, { error: `unexpected ${url}` });
+  };
+  const tab = openTab(server);
+  tab.run(`state.judgeId = 5; state.user = { name: 'Анна', role: 'judge' };
+    state.myChecks = [${JSON.stringify(assignedCheck())}];
+    state.demo = []; state.decisions = {}; state.taskFilter = null; rebuildPool(); state.idx = 0; renderCheck();
+    startAssignmentTicker(); state.lastServerWorkAt = 0;`);
+  assert.equal(tab.timers.size, 1);
+  await tab.tickTimers();
+  assert.equal(tab.run("state.allPool.some((i) => i.key === 'check-9')"), false);
+  assert.equal(tab.run('state.myChecks.length'), 0);
 });

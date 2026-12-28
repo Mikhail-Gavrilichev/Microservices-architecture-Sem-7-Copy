@@ -67,9 +67,11 @@ public class AppDbContextModelSnapshot : ModelSnapshot
             b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
             b.Property<DateTime?>("AssignedAt").HasColumnType("timestamp with time zone");
             b.Property<DateTime?>("CompletedAt").HasColumnType("timestamp with time zone");
+            b.Property<DateTime?>("StartDeadlineAt").HasColumnType("timestamp with time zone");
             b.HasKey("Id");
             b.HasIndex("SubmissionId");
             b.HasIndex("JudgeId").IsUnique().HasFilter("\"JudgeId\" IS NOT NULL AND \"Status\" IN ('Assigned', 'Accepted', 'Escalated')");
+            b.HasIndex("StartDeadlineAt").HasFilter("\"StartDeadlineAt\" IS NOT NULL AND \"JudgeId\" IS NOT NULL AND \"Status\" IN ('Assigned', 'Escalated')");
             b.ToTable("CheckRequests");
             b.HasOne<Submission>("Submission").WithMany().HasForeignKey("SubmissionId").OnDelete(DeleteBehavior.Restrict).IsRequired();
             b.HasOne<Judge>("Judge").WithMany().HasForeignKey("JudgeId").OnDelete(DeleteBehavior.Restrict);

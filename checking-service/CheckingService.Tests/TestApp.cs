@@ -3,6 +3,7 @@ using CheckingService.Models;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Xunit;
 
@@ -50,7 +51,7 @@ public sealed class TestApp : IAsyncDisposable
 
     /// <summary>Запускает процесс API (миграции, фоновые службы) поверх уже существующей базы.</summary>
     public HttpClient Start(int recoveryIntervalSeconds = 3600, string? gameFormsUrl = null,
-        string? organizerApiKey = TestOrganizerApiKey)
+        string? organizerApiKey = TestOrganizerApiKey, TimeProvider? timeProvider = null)
     {
         Environment.SetEnvironmentVariable("ConnectionStrings__Default", ConnectionString);
         Environment.SetEnvironmentVariable("GameFormsUrl", gameFormsUrl ?? StoppedGameForms);
@@ -59,7 +60,13 @@ public sealed class TestApp : IAsyncDisposable
         Environment.SetEnvironmentVariable("OrganizerApiKey", organizerApiKey ?? "");
         try
         {
-            factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.UseContentRoot(contentRoot));
+            factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+            {
+                b.UseContentRoot(contentRoot);
+                // Управляемые часы: серверные сроки назначения в тестах не привязаны к реальному времени.
+                if (timeProvider != null)
+                    b.ConfigureServices(s => s.AddSingleton(timeProvider));
+            });
             var client = factory.CreateClient();
             if (!string.IsNullOrWhiteSpace(organizerApiKey))
                 client.DefaultRequestHeaders.Add("X-Organizer-Key", organizerApiKey);

@@ -33,6 +33,10 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
         modelBuilder.Entity<CheckRequest>().HasIndex(x => x.SubmissionId);
         modelBuilder.Entity<CheckRequest>().HasIndex(x => x.JudgeId).IsUnique()
             .HasFilter("\"JudgeId\" IS NOT NULL AND \"Status\" IN ('Assigned', 'Accepted', 'Escalated')");
+        // Частичный индекс дедлайнов для периодического поиска просроченных назначений:
+        // только работы в ожидании начала проверки у конкретного судьи.
+        modelBuilder.Entity<CheckRequest>().HasIndex(x => x.StartDeadlineAt)
+            .HasFilter("\"StartDeadlineAt\" IS NOT NULL AND \"JudgeId\" IS NOT NULL AND \"Status\" IN ('Assigned', 'Escalated')");
         modelBuilder.Entity<CheckResult>().HasIndex(x => x.CheckRequestId).IsUnique();
     }
 

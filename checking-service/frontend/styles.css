@@ -195,6 +195,26 @@ p { margin: 0 0 10px; }
   background: #fff9e9;
   border-bottom: 1px solid #f0e3c2;
 }
+.assignment-timer {
+  padding: 6px 16px;
+  font-size: 13px;
+  color: #33465a;
+  background: #eef3f8;
+  border-bottom: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.assignment-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  font-size: 14px;
+  color: #7a2e00;
+  background: #fff1e5;
+  border-bottom: 1px solid #f0c9a6;
+}
+.assignment-warning span { flex: 1; min-width: 220px; }
 .field.narrow { width: 130px; min-width: 0; }
 .condition { margin-top: 14px; font-size: 13px; color: var(--muted); }
 
