@@ -36,7 +36,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
         // Частичный индекс дедлайнов для периодического поиска просроченных назначений:
         // только работы в ожидании начала проверки у конкретного судьи.
         modelBuilder.Entity<CheckRequest>().HasIndex(x => x.StartDeadlineAt)
-            .HasFilter("\"StartDeadlineAt\" IS NOT NULL AND \"JudgeId\" IS NOT NULL AND \"Status\" IN ('Assigned', 'Escalated')");
+            .HasFilter("\"StartDeadlineAt\" IS NOT NULL AND \"JudgeId\" IS NOT NULL AND \"Status\" IN ('Assigned', 'Accepted', 'Escalated')");
         modelBuilder.Entity<CheckResult>().HasIndex(x => x.CheckRequestId).IsUnique();
     }
 

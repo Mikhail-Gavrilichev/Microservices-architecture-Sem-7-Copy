@@ -1,3 +1,4 @@
+using System.Globalization;
 using CheckingService.Data;
 using CheckingService.Models;
 using Microsoft.AspNetCore.Hosting;
@@ -51,13 +52,18 @@ public sealed class TestApp : IAsyncDisposable
 
     /// <summary>Запускает процесс API (миграции, фоновые службы) поверх уже существующей базы.</summary>
     public HttpClient Start(int recoveryIntervalSeconds = 3600, string? gameFormsUrl = null,
-        string? organizerApiKey = TestOrganizerApiKey, TimeProvider? timeProvider = null)
+        string? organizerApiKey = TestOrganizerApiKey, TimeProvider? timeProvider = null,
+        double? assignmentStartTimeoutMinutes = null)
     {
         Environment.SetEnvironmentVariable("ConnectionStrings__Default", ConnectionString);
         Environment.SetEnvironmentVariable("GameFormsUrl", gameFormsUrl ?? StoppedGameForms);
         Environment.SetEnvironmentVariable("QueueRecoveryIntervalSeconds", recoveryIntervalSeconds.ToString());
         var previousOrganizerApiKey = Environment.GetEnvironmentVariable("OrganizerApiKey");
         Environment.SetEnvironmentVariable("OrganizerApiKey", organizerApiKey ?? "");
+        var previousAssignmentTimeout = Environment.GetEnvironmentVariable("AssignmentStartTimeoutMinutes");
+        if (assignmentStartTimeoutMinutes.HasValue)
+            Environment.SetEnvironmentVariable("AssignmentStartTimeoutMinutes",
+                assignmentStartTimeoutMinutes.Value.ToString(CultureInfo.InvariantCulture));
         try
         {
             factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
@@ -76,6 +82,7 @@ public sealed class TestApp : IAsyncDisposable
         {
             // The test host has captured its configuration; do not leak the key to later tests/processes.
             Environment.SetEnvironmentVariable("OrganizerApiKey", previousOrganizerApiKey);
+            Environment.SetEnvironmentVariable("AssignmentStartTimeoutMinutes", previousAssignmentTimeout);
         }
     }
 

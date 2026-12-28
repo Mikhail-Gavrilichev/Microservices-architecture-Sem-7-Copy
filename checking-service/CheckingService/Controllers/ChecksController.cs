@@ -14,7 +14,7 @@ public class ChecksController(AppDbContext db, CheckingWorkflow workflow) : Cont
     private async Task<IActionResult> ViewCheck(int id)
     {
         var check = await db.CheckRequests.AsNoTracking().Include(x => x.Submission).FirstOrDefaultAsync(x => x.Id == id);
-        return check == null ? NotFound(new { error = "Запрос на проверку не найден." }) : Ok(CheckingWorkflow.JudgeView(check));
+        return check == null ? NotFound(new { error = "Запрос на проверку не найден." }) : Ok(workflow.JudgeView(check));
     }
 
     [RequireOrganizerKey]
@@ -33,7 +33,7 @@ public class ChecksController(AppDbContext db, CheckingWorkflow workflow) : Cont
             .Where(x => x.Status == CheckStatus.Queued || (x.Status == CheckStatus.Escalated && x.JudgeId == null));
         if (taskId.HasValue) query = query.Where(x => x.Submission.TaskId == taskId.Value);
         var checks = await query.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToListAsync();
-        return Ok(checks.Select(CheckingWorkflow.JudgeView));
+        return Ok(checks.Select(workflow.JudgeView));
     }
 
     // В режиме Keys судья из аутентифицированного контекста видит только работу, назначенную ему.

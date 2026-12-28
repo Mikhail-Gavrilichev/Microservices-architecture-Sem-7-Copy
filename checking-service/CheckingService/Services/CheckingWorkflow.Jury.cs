@@ -62,6 +62,15 @@ public partial class CheckingWorkflow
             _ = await db.LockJudge(id) ?? throw Missing("Член жюри");
             judge = await db.Judges.FindAsync(id) ?? throw Missing("Член жюри");
             judge.IsAvailable = isAvailable;
+            if (isAvailable)
+            {
+                // Судью снова включили в доступные — он вернулся: снимаем исключения из-за
+                // истёкших назначений, чтобы диспетчер мог снова давать ему эти работы.
+                var staleExclusions = await db.CheckRequests
+                    .Where(c => c.LastExpiredJudgeId == id && c.JudgeId == null)
+                    .ToListAsync();
+                foreach (var stale in staleExclusions) stale.LastExpiredJudgeId = null;
+            }
             if (!isAvailable)
             {
                 var active = await db.CheckRequests.Where(c => c.JudgeId == id &&
@@ -71,6 +80,7 @@ public partial class CheckingWorkflow
                 {
                     check.JudgeId = null;
                     check.AssignedAt = null;
+                    check.AcceptedAt = null;
                     check.StartDeadlineAt = null;
                     check.Status = judge.Role == JudgeRole.SeniorJudge ? CheckStatus.Escalated : CheckStatus.Queued;
                 }
@@ -91,7 +101,9 @@ public partial class CheckingWorkflow
         await AvailableJudge(judgeId, check.Status == CheckStatus.Escalated);
         var assignedAt = ClockNow();
         check.JudgeId = judgeId; check.AssignedAt = assignedAt;
-        check.StartDeadlineAt = assignedAt.Add(AssignmentTiming.StartTimeout);
+        // Ручное назначение организатора — явное решение: исключение прежнего судьи снимается.
+        check.LastExpiredJudgeId = null;
+        check.StartDeadlineAt = assignedAt.Add(Timing.StartTimeout);
         if (check.Status == CheckStatus.Queued) check.Status = CheckStatus.Assigned;
         await db.SaveChangesAsync(); await tx.CommitAsync();
         return check;
@@ -113,15 +125,21 @@ public partial class CheckingWorkflow
         if (check.Status != CheckStatus.Assigned && check.Status != CheckStatus.Escalated)
             throw Conflict("Принять можно только назначенную работу.");
         check.Status = CheckStatus.Accepted;
-        // Проверка началась: срок автоматического освобождения перестаёт действовать.
-        check.StartDeadlineAt = null;
+        // Проверка началась: вместо дедлайна начала действует дедлайн завершения.
+        // Принятая, но не завершённая работа (оборвавшийся complete, ошибка стоимости
+        // задачи) не висит на судье вечно: по истечении этой стадии она освободится,
+        // если судья не продлит срок и не завершит проверку.
+        var acceptedAt = ClockNow();
+        check.AcceptedAt = acceptedAt;
+        check.StartDeadlineAt = acceptedAt.Add(Timing.StartTimeout);
+        check.LastExpiredJudgeId = null;
         await db.SaveChangesAsync();
         await tx.CommitAsync();
         return check;
     }
 
     /// <summary>
-    /// Продлить срок начала проверки ещё на 10 минут от текущего серверного времени.
+    /// Продлить срок текущей стадии ещё на таймаут от текущего серверного времени.
     /// Доступно только судье, которому работа назначена сейчас (Owned — под блокировкой
     /// строки судьи, тем же порядком, что Accept и автоматическое освобождение): если
     /// освобождение уже закоммитилось или работу переназначили, запрос получит 409 и
@@ -133,9 +151,9 @@ public partial class CheckingWorkflow
     {
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
         var check = await Owned(id, judgeId);
-        if (!AssignmentTiming.AwaitingStart(check.Status, check.JudgeId))
-            throw Conflict("Продлить срок можно только для назначенной, ещё не начатой проверки.");
-        check.StartDeadlineAt = ClockNow().Add(AssignmentTiming.StartTimeout);
+        if (!AssignmentTiming.HasStageDeadline(check.Status, check.JudgeId))
+            throw Conflict("Продлить срок можно только для назначенной работы на стадии ожидания начала или завершения.");
+        check.StartDeadlineAt = ClockNow().Add(Timing.StartTimeout);
         await db.SaveChangesAsync();
         await tx.CommitAsync();
         return check;
@@ -147,10 +165,13 @@ public partial class CheckingWorkflow
         await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
             check = await Owned(id, judgeId);
-            if (check.Status != CheckStatus.Assigned) throw Conflict("Отказаться можно только от назначенной работы до её принятия.");
-            // После отказа работа становится Escalated и назначается свободному старшему.
+            if (check.Status != CheckStatus.Assigned && check.Status != CheckStatus.Accepted)
+                throw Conflict("Отказаться можно только от назначенной или принятой, но ещё не завершённой работы.");
+            // После отказа работа становится Escalated и назначается свободному старшему
+            // (у принятой старшим работы — другому старшему). Отказ после Accept — путь
+            // судьи, застрявшего между accept и неудавшимся complete, без организатора.
             check.Status = CheckStatus.Escalated;
-            check.JudgeId = null; check.AssignedAt = null; check.StartDeadlineAt = null;
+            check.JudgeId = null; check.AssignedAt = null; check.AcceptedAt = null; check.StartDeadlineAt = null;
             await db.SaveChangesAsync();
             await tx.CommitAsync();
         }
@@ -172,7 +193,8 @@ public partial class CheckingWorkflow
                 await AvailableJudge(seniorId.Value, true);
                 var assignedAt = ClockNow();
                 check.JudgeId = seniorId.Value; check.AssignedAt = assignedAt;
-                check.StartDeadlineAt = assignedAt.Add(AssignmentTiming.StartTimeout);
+                check.LastExpiredJudgeId = null;
+                check.StartDeadlineAt = assignedAt.Add(Timing.StartTimeout);
                 await db.SaveChangesAsync();
             }
             await tx.CommitAsync();

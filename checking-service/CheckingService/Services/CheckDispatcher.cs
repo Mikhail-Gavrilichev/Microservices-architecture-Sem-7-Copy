@@ -11,8 +11,9 @@ public interface ICheckDispatcher
     Task Dispatch();
 }
 
-public class CheckDispatcher(AppDbContext db, TimeProvider? timeProvider = null) : ICheckDispatcher
+public class CheckDispatcher(AppDbContext db, TimeProvider? timeProvider = null, AssignmentTiming? timing = null) : ICheckDispatcher
 {
+    private AssignmentTiming Timing => timing ?? AssignmentTiming.Default;
     private DateTime ClockNow() => (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
 
     public async Task Dispatch()
@@ -53,12 +54,12 @@ public class CheckDispatcher(AppDbContext db, TimeProvider? timeProvider = null)
         var escalated = db.CheckRequests.AsNoTracking()
             .Where(c => c.Status == CheckStatus.Escalated && c.JudgeId == null)
             .OrderBy(c => c.CreatedAt).ThenBy(c => c.Id)
-            .Select(c => new { c.Id, c.Status, c.CreatedAt })
+            .Select(c => new { c.Id, c.Status, c.CreatedAt, c.LastExpiredJudgeId })
             .Take(freeSeniors);
         var queued = db.CheckRequests.AsNoTracking()
             .Where(c => c.Status == CheckStatus.Queued)
             .OrderBy(c => c.CreatedAt).ThenBy(c => c.Id)
-            .Select(c => new { c.Id, c.Status, c.CreatedAt })
+            .Select(c => new { c.Id, c.Status, c.CreatedAt, c.LastExpiredJudgeId })
             .Take(freeRegulars);
         var waitingQuery = freeSeniors == 0 ? queued : freeRegulars == 0 ? escalated
             : escalated.Concat(queued)
@@ -71,6 +72,11 @@ public class CheckDispatcher(AppDbContext db, TimeProvider? timeProvider = null)
             var role = work.Status == CheckStatus.Escalated ? JudgeRole.SeniorJudge : JudgeRole.Judge;
             foreach (var candidate in judges.Where(j => j.Role == role && !busy.Contains(j.Id)))
             {
+                // Антипинг-понг: судья, по вине которого эта работа уже освобождалась по сроку,
+                // не получает её снова от диспетчера. Работа останется в очереди, пока её не
+                // возьмёт другой судья, организатор не назначит вручную или доступность
+                // прежнего судьи не включат снова (тогда исключение снимается в workflow).
+                if (work.LastExpiredJudgeId == candidate.Id) continue;
                 // Синхронизируем назначение и изменение доступности через короткую блокировку выбранного судьи.
                 var judge = await db.LockJudge(candidate.Id);
                 if (judge == null || !judge.IsAvailable || judge.Role != role)
@@ -92,7 +98,7 @@ public class CheckDispatcher(AppDbContext db, TimeProvider? timeProvider = null)
                     .ExecuteUpdateAsync(setters => setters
                         .SetProperty(c => c.JudgeId, judge.Id)
                         .SetProperty(c => c.AssignedAt, assignedAt)
-                        .SetProperty(c => c.StartDeadlineAt, assignedAt.Add(AssignmentTiming.StartTimeout))
+                        .SetProperty(c => c.StartDeadlineAt, assignedAt.Add(Timing.StartTimeout))
                         .SetProperty(c => c.Status, c => c.Status == CheckStatus.Queued ? CheckStatus.Assigned : c.Status));
                 if (affected == 1)
                 {

@@ -51,12 +51,20 @@ public class CheckRequest
     public int Attempt { get; set; } = 1;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? AssignedAt { get; set; }
-    // Крайний срок начала проверки для назначенной, но ещё не принятой работы:
-    // AssignedAt + 10 минут при назначении, сдвигается при продлении. У Accepted/Completed
-    // проверка уже началась/завершилась — срок не действует (null). У ещё не назначенных
-    // (Queued/Escalated без судьи) срока нет. Старые строки без этого поля трактуются
-    // как AssignedAt + 10 минут (см. AssignmentTiming.EffectiveDeadline).
+    // Дедлайн текущей стадии у назначенной работы: сначала начала проверки
+    // (AssignedAt + таймаут при назначении), после Accept — завершения проверки
+    // (AcceptedAt + таймаут: принятая, но не завершённая работа не должна висеть
+    // на судье вечно, если complete не дошёл). Продление сдвигает дедлайн стадии.
+    // У Completed и ещё не назначенных (Queued/Escalated без судьи) срока нет.
+    // Старые строки без этого поля трактуются по AssignedAt/AcceptedAt
+    // (см. AssignmentTiming.EffectiveDeadline).
     public DateTime? StartDeadlineAt { get; set; }
+    // Когда проверяющий принял работу (переход в Accepted). Null до Accept и после освобождения.
+    public DateTime? AcceptedAt { get; set; }
+    // Судья, чьё назначение по этой работе было автоматически освобождено по истечении срока
+    // в последний раз. Диспетчер не назначает ему эту же работу снова (антипинг-понг),
+    // пока организатор не назначит вручную или не включит доступность судьи снова.
+    public int? LastExpiredJudgeId { get; set; }
     public DateTime? CompletedAt { get; set; }
 }
 

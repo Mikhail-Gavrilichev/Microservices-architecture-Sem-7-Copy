@@ -23,6 +23,12 @@ builder.Services.AddScoped<IPhotoStorage, PhotoStorage>();
 builder.Services.AddScoped<ICheckDispatcher, CheckDispatcher>();
 // Серверные часы сроков назначения (в тестах подменяется управляемым TimeProvider)
 // и серверное освобождение просроченных назначений в периодическом QueueRecoveryService.
+// Длительность стадии (ожидание начала / ожидания завершения) — одна настройка на всё:
+// AssignmentStartTimeoutMinutes (env ASSIGNMENT_START_TIMEOUT_MINUTES), по умолчанию 10.
+var assignmentStartTimeoutMinutes = builder.Configuration.GetValue<double>("AssignmentStartTimeoutMinutes", 10);
+if (!double.IsFinite(assignmentStartTimeoutMinutes) || assignmentStartTimeoutMinutes <= 0 || assignmentStartTimeoutMinutes > 24 * 60)
+    throw new InvalidOperationException("AssignmentStartTimeoutMinutes должен быть > 0 и <= 1440.");
+builder.Services.AddSingleton(new AssignmentTiming(TimeSpan.FromMinutes(assignmentStartTimeoutMinutes)));
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<IAssignmentExpiryService, AssignmentExpiryService>();
 builder.Services.AddHostedService<QueueRecoveryService>(); // возобновление очереди после сбоя/перезапуска

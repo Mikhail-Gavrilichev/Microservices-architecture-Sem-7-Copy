@@ -24,6 +24,7 @@ services:
       TeamAuthentication__Mode: ${TEAM_AUTH_MODE:-Demo}
       JudgeAuthentication__Mode: ${JUDGE_AUTH_MODE:-Demo}
       GameFormsTimeoutSeconds: ${GAMEFORMS_TIMEOUT_SECONDS:-5}
+      AssignmentStartTimeoutMinutes: ${ASSIGNMENT_START_TIMEOUT_MINUTES:-10}
       OrganizerApiKey: ${ORGANIZER_API_KEY:-}
     volumes:
       - checking_photos:/app/photos

@@ -52,6 +52,6 @@ public class JudgesController(AppDbContext db, CheckingWorkflow workflow) : Cont
         if (!await db.Judges.AnyAsync(x => x.Id == id)) return NotFound(new { error = "Член жюри не найден." });
         var checks = await db.CheckRequests.AsNoTracking().Include(x => x.Submission)
             .Where(x => x.JudgeId == id).OrderByDescending(x => x.Id).ToListAsync();
-        return Ok(checks.Select(CheckingWorkflow.JudgeView));
+        return Ok(checks.Select(workflow.JudgeView));
     }
 }

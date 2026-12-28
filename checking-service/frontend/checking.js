@@ -50,22 +50,29 @@ async function loadCheck() {
    актуальное состояние — освобождение выполняет сервер, поэтому закрытие
    вкладки или потеря сети на назначение не влияют.
    ------------------------------------------------------------------ */
+// Fallback на случай ответов без assignmentTimeoutMinutes; длительность стадии
+// приходит с сервера (настройка AssignmentStartTimeoutMinutes) и хранится в item.
 const ASSIGNMENT_TIMEOUT_MS = 10 * 60 * 1000;
 const ASSIGNMENT_WARNING_MS = 2 * 60 * 1000; // предупреждаем за 2 минуты до освобождения
 const ASSIGNMENT_POLL_MS = 15 * 1000;        // периодическая сверка с сервером, пока экран открыт
 
 function assignmentDeadlineMs(item) {
   if (!item || item.kind !== 'server') return null;
-  // «Началась проверка» — статус Accepted (сервер фиксирует её в accept/complete);
-  // показ работы страницу не меняет. У старшего жюри назначенная работа остаётся
-  // Escalated с judgeId, поэтому для неё срок действует так же.
-  const awaiting = item.status === 'Assigned'
+  // Стадии со сроком: ожидание начала (Assigned; у старшего — назначенный Escalated)
+  // и ожидание завершения после accept (Accepted: принятая, но не завершённая работа
+  // тоже освобождается по истечении стадии, если её не продлили). Показ работы
+  // страницу не меняет; «началась проверка» — это уже Accepted.
+  const awaitingStart = item.status === 'Assigned'
     || (item.status === 'Escalated' && item.judgeId != null);
-  if (!awaiting) return null;
+  const acceptedStage = item.status === 'Accepted';
+  if (!awaitingStart && !acceptedStage) return null;
   const deadline = item.startDeadlineAt ? Date.parse(item.startDeadlineAt) : NaN;
   if (Number.isFinite(deadline)) return deadline;
-  const assignedAt = item.assignedAt ? Date.parse(item.assignedAt) : NaN;
-  return Number.isFinite(assignedAt) ? assignedAt + ASSIGNMENT_TIMEOUT_MS : null;
+  const stageStart = Date.parse(item.acceptedAt || item.assignedAt || '');
+  const timeoutMs = Number(item.assignmentTimeoutMinutes) > 0
+    ? item.assignmentTimeoutMinutes * 60 * 1000
+    : ASSIGNMENT_TIMEOUT_MS;
+  return Number.isFinite(stageStart) ? stageStart + timeoutMs : null;
 }
 
 function assignmentRemainingMs(item, nowMs = Date.now()) {
@@ -96,16 +103,23 @@ function updateAssignmentTimer(item = state.pool[state.idx], nowMs = Date.now())
   const remaining = item ? assignmentRemainingMs(item, nowMs) : null;
   const showTimer = remaining != null && !state.decisions[item.key];
   timerEl.hidden = !showTimer;
+  const acceptedStage = Boolean(item && item.status === 'Accepted');
   if (showTimer) {
     timerEl.textContent = remaining > 0
-      ? `До автоматического снятия работы осталось: ${formatAssignmentRemaining(remaining)}`
-      : 'Срок начала проверки истёк — обновляем ваш список работ…';
+      ? (acceptedStage
+        ? `До автоматического снятия принятой работы осталось: ${formatAssignmentRemaining(remaining)}`
+        : `До автоматического снятия работы осталось: ${formatAssignmentRemaining(remaining)}`)
+      : (acceptedStage
+        ? 'Срок завершения проверки истёк — обновляем ваш список работ…'
+        : 'Срок начала проверки истёк — обновляем ваш список работ…');
   }
   const inWarning = showTimer && remaining > 0 && remaining <= ASSIGNMENT_WARNING_MS;
   warningEl.hidden = !inWarning;
   if (warningText) {
     warningText.textContent = inWarning
-      ? `Работа будет автоматически снята через ${formatAssignmentRemaining(remaining)}, если вы не приступили к проверке и не продлили время.`
+      ? (acceptedStage
+        ? `Принятая работа будет автоматически снята через ${formatAssignmentRemaining(remaining)}, если вы не завершите проверку и не продлите время.`
+        : `Работа будет автоматически снята через ${formatAssignmentRemaining(remaining)}, если вы не приступили к проверке и не продлили время.`)
       : '';
   }
   if (extendBtn) {
@@ -125,7 +139,9 @@ function updateAssignmentTimer(item = state.pool[state.idx], nowMs = Date.now())
     const key = assignmentPeriodKey(item);
     if (!state.assignmentWarned[key]) {
       state.assignmentWarned[key] = true;
-      toast(`Работа будет автоматически снята через ${formatAssignmentRemaining(remaining)}. Нажмите «Продлить время», если не приступили к проверке.`);
+      toast(acceptedStage
+        ? `Принятая работа будет автоматически снята через ${formatAssignmentRemaining(remaining)}. Нажмите «Продлить время», чтобы продолжить завершение проверки.`
+        : `Работа будет автоматически снята через ${formatAssignmentRemaining(remaining)}. Нажмите «Продлить время», если не приступили к проверке.`);
     }
   }
   return remaining;
@@ -269,7 +285,9 @@ function checkToItem(check) {
     status: check.status,
     judgeId: check.judgeId != null ? check.judgeId : null,
     assignedAt: check.assignedAt || null,
+    acceptedAt: check.acceptedAt || null,
     startDeadlineAt: check.startDeadlineAt || null,
+    assignmentTimeoutMinutes: check.assignmentTimeoutMinutes != null ? Number(check.assignmentTimeoutMinutes) : null,
     serverNow: check.serverNow || null,
     // Сдвиг клиентских часов относительно серверных на момент этого ответа:
     // обратный отсчёт остаётся верным даже при расхождении времени браузера и сервера.
@@ -422,7 +440,9 @@ function renderCheck() {
   $('#moderatorComment').textContent = notes.join(' · ');
   $('#okBtn').disabled = Boolean(decision);
   $('#noBtn').disabled = Boolean(decision);
-  $('#escalateBtn').hidden = !(item.kind === 'server' && item.status === 'Assigned' && !decision && state.judgeId);
+  // Передать работу можно и до начала (Assigned), и застряв после accept до complete (Accepted).
+  $('#escalateBtn').hidden = !(item.kind === 'server'
+    && (item.status === 'Assigned' || item.status === 'Accepted') && !decision && state.judgeId);
   updateAssignmentTimer(item);
   renderPhoto(item);
 }
@@ -548,9 +568,12 @@ async function completeOnServer(item, isCorrect) {
   const check = item.check;
   const status = check.status;
   if (status === 'Assigned' || status === 'Escalated') {
-    await api(`/checks/${check.id}/accept`, 'POST', { judgeId: state.judgeId });
+    const accepted = await api(`/checks/${check.id}/accept`, 'POST', { judgeId: state.judgeId });
     check.status = item.status = 'Accepted';
-    item.startDeadlineAt = null; // проверка началась — таймер освобождения остановлен
+    // Началась стадия завершения: серверный дедлайн теперь про complete (если complete
+    // ниже не дойдёт, работа освободится по истечении стадии, а не повиснет навсегда).
+    item.startDeadlineAt = accepted && accepted.startDeadlineAt ? accepted.startDeadlineAt : null;
+    item.acceptedAt = accepted && accepted.acceptedAt ? accepted.acceptedAt : null;
   }
   await api(`/checks/${check.id}/complete`, 'POST', {
     judgeId: state.judgeId,
@@ -584,7 +607,8 @@ async function advance(from = state.idx) {
 
 async function passToSenior() {
   const item = state.pool[state.idx];
-  if (!item || item.kind !== 'server' || item.status !== 'Assigned' || !state.judgeId) return;
+  if (!item || item.kind !== 'server'
+    || (item.status !== 'Assigned' && item.status !== 'Accepted') || !state.judgeId) return;
   try {
     await api(`/checks/${item.id}/decline`, 'POST', { judgeId: state.judgeId });
     const at = state.pool.findIndex((it) => it.key === item.key);

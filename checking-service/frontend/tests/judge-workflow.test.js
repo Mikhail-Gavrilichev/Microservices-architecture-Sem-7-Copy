@@ -513,14 +513,33 @@ test('устаревший ответ fetchServerWork не воскрешает 
   assert.equal(tab.run("state.allPool.some((i) => i.key === 'check-9')"), false);
 });
 
-test('принятая работа не имеет отсчёта: проверка началась, таймер не действует', () => {
+test('принятая работа имеет дедлайн стадии завершения: отсчёт, предупреждение и кнопка передачи старшему', () => {
   const tab = openTab(createServer());
-  const past = new Date(Date.now() - 60 * 1000).toISOString();
-  tab.run(`state.judgeId = 5; state.myChecks = [${JSON.stringify(assignedCheck({ status: 'Accepted', startDeadlineAt: past }))}];
+  const soon = new Date(Date.now() + 60 * 1000).toISOString();
+  const acceptedAt = new Date(Date.now() - 9 * 60 * 1000).toISOString();
+  tab.run(`state.judgeId = 5; state.myChecks = [${JSON.stringify(assignedCheck({ status: 'Accepted', acceptedAt, startDeadlineAt: soon }))}];
     state.demo = []; state.decisions = {}; state.taskFilter = null; rebuildPool(); state.idx = 0; renderCheck();`);
-  assert.equal(tab.run('assignmentDeadlineMs(state.pool[0])'), null);
-  assert.equal(tab.$('#assignmentTimer').hidden, true);
-  assert.equal(tab.$('#assignmentWarning').hidden, true);
+  assert.notEqual(tab.run('assignmentDeadlineMs(state.pool[0])'), null);
+  assert.equal(tab.$('#assignmentTimer').hidden, false);
+  assert.match(tab.$('#assignmentTimer').textContent, /принятой работы/);
+  assert.equal(tab.$('#assignmentWarning').hidden, false);
+  assert.match(tab.$('#assignmentWarningText').textContent, /Принятая работа/);
+  assert.equal(tab.$('#escalateBtn').hidden, false);
+});
+
+test('fallback без серверного дедлайна берёт длительность стадии из ответа сервера', () => {
+  const tab = openTab(createServer());
+  const now = Date.now();
+  const check = assignedCheck({
+    startDeadlineAt: null,
+    assignedAt: new Date(now - 4 * 60 * 1000).toISOString(),
+    assignmentTimeoutMinutes: 5,
+  });
+  tab.run(`state.judgeId = 5; state.myChecks = [${JSON.stringify(check)}];
+    state.demo = []; state.decisions = {}; state.taskFilter = null; rebuildPool(); state.idx = 0; renderCheck();`);
+  const remaining = tab.run('assignmentRemainingMs(state.pool[0])');
+  assert.ok(remaining > 50 * 1000 && remaining < 70 * 1000, `осталось ${remaining} мс, ожидалось около 60 с при стадии 5 минут`);
+  assert.equal(tab.$('#assignmentWarning').hidden, false);
 });
 
 test('серверный дедлайн при возвращении на экран важнее старого assignedAt', () => {

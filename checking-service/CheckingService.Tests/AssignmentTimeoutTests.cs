@@ -79,7 +79,8 @@ public class AssignmentTimeoutTests
     public async Task ManualAssignment_CreatesTenMinuteStartDeadline()
     {
         await using var app = await TestApp.CreateDatabase();
-        var t0 = DateTimeOffset.UtcNow;
+        // Серверные часы теста отстают от реальных на 5 часов: ServerNow обязан идти по ClockNow.
+        var t0 = DateTimeOffset.UtcNow.AddHours(-5);
         var clock = new FakeTimeProvider(t0);
         var http = app.Start(timeProvider: clock);
         var judge = await app.AddJudge();
@@ -97,6 +98,8 @@ public class AssignmentTimeoutTests
         AssertDeadlineClose(t0.UtcDateTime.AddMinutes(10),
             view.GetProperty("startDeadlineAt").GetDateTime(), "startDeadlineAt в JudgeView");
         Assert.True(view.TryGetProperty("serverNow", out _), "JudgeView должен отдавать серверное время для калибровки таймера");
+        AssertDeadlineClose(t0.UtcDateTime, view.GetProperty("serverNow").GetDateTime(),
+            "serverNow должен браться из ClockNow (TimeProvider), а не из DateTime.UtcNow");
     }
 
     // (1) Тот же срок создаёт автоматический диспетчер.
@@ -222,13 +225,15 @@ public class AssignmentTimeoutTests
             $"повторное продление сдвинуло срок ещё на {(second.Value - first.Value)}");
     }
 
-    // (7) Проверка, начатая до истечения, автоматическому освобождению не подлежит —
-    // даже спустя часы, и по ней можно завершить проверку.
+    // (7) Accept переключает дедлайн на стадию завершения (AcceptedAt + таймаут):
+    // завершённая в пределах стадии проверка проходит как раньше, но принятая
+    // и не завершённая работа больше не висит на судье вечно.
     [Fact]
-    public async Task AcceptBeforeDeadline_NeverExpires_AndCanCompleteLater()
+    public async Task AcceptBeforeDeadline_SwitchesToCompletionStage_AndCanCompleteWithinIt()
     {
         await using var app = await TestApp.CreateDatabase();
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var t0 = DateTimeOffset.UtcNow;
+        var clock = new FakeTimeProvider(t0);
         var http = app.Start(timeProvider: clock);
         var judge = await app.AddJudge();
         var check = await app.AddQueuedCheck();
@@ -238,16 +243,143 @@ public class AssignmentTimeoutTests
         Assert.Equal(HttpStatusCode.OK, (await JudgePost(http, check.Id, "accept", judge.Id)).StatusCode);
         var accepted = await app.ReadCheck(check.Id);
         Assert.Equal(CheckStatus.Accepted, accepted.Status);
-        Assert.Null(accepted.StartDeadlineAt);
+        AssertDeadlineClose(t0.UtcDateTime.AddMinutes(9), accepted.AcceptedAt, "AcceptedAt");
+        AssertDeadlineClose(t0.UtcDateTime.AddMinutes(19), accepted.StartDeadlineAt, "дедлайн стадии завершения");
 
-        clock.Advance(TimeSpan.FromHours(2));
+        clock.Advance(TimeSpan.FromMinutes(9)); // t0+18: стадия завершения ещё не истекла
         Assert.Equal(0, await ReleaseExpired(app));
         Assert.Equal(CheckStatus.Accepted, (await app.ReadCheck(check.Id)).Status);
 
         var complete = await http.PostAsJsonAsync($"/api/checks/{check.Id}/complete",
             new { judgeId = judge.Id, isCorrect = true });
         Assert.Equal(HttpStatusCode.OK, complete.StatusCode);
+        var completed = await app.ReadCheck(check.Id);
+        Assert.Equal(CheckStatus.Completed, completed.Status);
+        Assert.Null(completed.StartDeadlineAt);
+    }
+
+    // (7) Принятая, но не завершённая работа освобождается по истечении стадии завершения
+    // и возвращается в общую очередь; бывший судья после этого ничего с ней сделать не может.
+    [Fact]
+    public async Task AcceptedNotCompleted_ExpiresAfterCompletionStage_AndReturnsToQueue()
+    {
+        await using var app = await TestApp.CreateDatabase();
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var http = app.Start(timeProvider: clock);
+        var judge = await app.AddJudge();
+        var check = await app.AddQueuedCheck();
+        await Assign(app, http, check.Id, judge.Id);
+        Assert.Equal(HttpStatusCode.OK, (await JudgePost(http, check.Id, "accept", judge.Id)).StatusCode);
+
+        clock.Advance(TimeSpan.FromMinutes(10).Add(TimeSpan.FromSeconds(1)));
+        Assert.Equal(1, await ReleaseExpired(app));
+        var released = await app.ReadCheck(check.Id);
+        Assert.Equal(CheckStatus.Queued, released.Status);
+        Assert.Null(released.JudgeId);
+        Assert.Null(released.AcceptedAt);
+        Assert.Null(released.StartDeadlineAt);
+        Assert.Equal(judge.Id, released.LastExpiredJudgeId);
+
+        Assert.Equal(HttpStatusCode.Conflict, (await JudgePost(http, check.Id, "extend", judge.Id)).StatusCode);
+        var complete = await http.PostAsJsonAsync($"/api/checks/{check.Id}/complete",
+            new { judgeId = judge.Id, isCorrect = true });
+        Assert.Equal(HttpStatusCode.Conflict, complete.StatusCode);
+    }
+
+    // (7) Ревью-сценарий: accept прошёл, а complete штатно упал (стоимость задачи ещё не
+    // восстановлена у старых работ). Работа не висит вечно: стадию можно продлить,
+    // а после восстановления стоимости — завершить даже после исходного дедлайна.
+    [Fact]
+    public async Task AcceptedAfterFailedComplete_CanExtendStage_ThenCompleteAfterRepair()
+    {
+        await using var app = await TestApp.CreateDatabase();
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var http = app.Start(timeProvider: clock);
+        var judge = await app.AddJudge();
+        var submission = await app.AddSubmission(
+            SubmissionStatus.AcceptedForChecking, formId: 4301, pointsCaptured: false);
+        CheckRequest check;
+        await using (var db = app.Db())
+        {
+            check = new CheckRequest { SubmissionId = submission.Id };
+            db.CheckRequests.Add(check);
+            await db.SaveChangesAsync();
+        }
+        await Assign(app, http, check.Id, judge.Id);
+        Assert.Equal(HttpStatusCode.OK, (await JudgePost(http, check.Id, "accept", judge.Id)).StatusCode);
+
+        var failedComplete = await http.PostAsJsonAsync($"/api/checks/{check.Id}/complete",
+            new { judgeId = judge.Id, isCorrect = true });
+        Assert.Equal(HttpStatusCode.Conflict, failedComplete.StatusCode); // «Стоимость задачи ещё не восстановлена»
+        Assert.Equal(CheckStatus.Accepted, (await app.ReadCheck(check.Id)).Status);
+
+        clock.Advance(TimeSpan.FromMinutes(9));
+        Assert.Equal(HttpStatusCode.OK, (await JudgePost(http, check.Id, "extend", judge.Id)).StatusCode);
+
+        clock.Advance(TimeSpan.FromMinutes(5)); // исходный дедлайн стадии (accept+10) прошёл, продлённый — нет
+        Assert.Equal(0, await ReleaseExpired(app));
+        Assert.Equal(CheckStatus.Accepted, (await app.ReadCheck(check.Id)).Status);
+
+        await using (var db = app.Db()) // организатор восстановил историческую стоимость
+        {
+            var row = await db.Submissions.FindAsync(submission.Id);
+            row!.TaskPointsCaptured = true;
+            await db.SaveChangesAsync();
+        }
+        var complete = await http.PostAsJsonAsync($"/api/checks/{check.Id}/complete",
+            new { judgeId = judge.Id, isCorrect = true });
+        Assert.Equal(HttpStatusCode.OK, complete.StatusCode);
         Assert.Equal(CheckStatus.Completed, (await app.ReadCheck(check.Id)).Status);
+    }
+
+    // Судья, застрявший между accept и неудавшимся complete, сам может отказаться
+    // от принятой работы без организатора: она уходит старшему жюри.
+    [Fact]
+    public async Task Judge_CanDeclineAcceptedWork_ItGoesToSeniorQueue()
+    {
+        await using var app = await TestApp.CreateDatabase();
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var http = app.Start(timeProvider: clock);
+        var judge = await app.AddJudge();
+        var senior = await app.AddJudge(JudgeRole.SeniorJudge);
+        var check = await app.AddQueuedCheck();
+        await Assign(app, http, check.Id, judge.Id);
+        Assert.Equal(HttpStatusCode.OK, (await JudgePost(http, check.Id, "accept", judge.Id)).StatusCode);
+
+        Assert.Equal(HttpStatusCode.OK, (await JudgePost(http, check.Id, "decline", judge.Id)).StatusCode);
+        var declined = await app.ReadCheck(check.Id);
+        Assert.Equal(CheckStatus.Escalated, declined.Status);
+        Assert.Null(declined.AcceptedAt);
+        // Decline после commit сразу диспетчеризует работу старшему: к моменту чтения
+        // она уже может быть за ним с новым дедлайном начала стадии.
+        Assert.True(declined.JudgeId == null || declined.JudgeId == senior.Id,
+            $"после decline работа должна быть у старшего или в очереди эскалации, фактический судья: {declined.JudgeId}");
+        if (declined.JudgeId != null) Assert.NotNull(declined.StartDeadlineAt);
+
+        var assigned = await Assign(app, http, check.Id, senior.Id);
+        Assert.Equal(senior.Id, assigned.JudgeId);
+        Assert.Equal(CheckStatus.Escalated, assigned.Status);
+    }
+
+    // Принятая старшим работа по истечении стадии завершения возвращается в очередь эскалации.
+    [Fact]
+    public async Task SeniorAcceptedNotCompleted_ExpiresBackToEscalatedQueue()
+    {
+        await using var app = await TestApp.CreateDatabase();
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var http = app.Start(timeProvider: clock);
+        var senior = await app.AddJudge(JudgeRole.SeniorJudge);
+        var check = await app.AddQueuedCheck(CheckStatus.Escalated);
+        await Assign(app, http, check.Id, senior.Id);
+        Assert.Equal(HttpStatusCode.OK, (await JudgePost(http, check.Id, "accept", senior.Id)).StatusCode);
+
+        clock.Advance(TimeSpan.FromMinutes(11));
+        Assert.Equal(1, await ReleaseExpired(app));
+        var released = await app.ReadCheck(check.Id);
+        Assert.Equal(CheckStatus.Escalated, released.Status);
+        Assert.Null(released.JudgeId);
+        Assert.Null(released.AcceptedAt);
+        Assert.Equal(senior.Id, released.LastExpiredJudgeId);
     }
 
     // (8) Конкурентные продление и освобождение на реальном PostgreSQL: ровно один
@@ -385,6 +517,18 @@ public class AssignmentTimeoutTests
         var assignedToJudge = await app.ReadCheck(check.Id);
         Assert.Equal(judge.Id, assignedToJudge.JudgeId);
         AssertDeadlineClose(t0.UtcDateTime.AddMinutes(10), assignedToJudge.StartDeadlineAt, "дедлайн до перезапуска");
+        // Маркёрный судья и его заявка больше не нужны и не должны конкурировать за работу
+        // после рестарта: судью выключаем напрямую в БД (минуя workflow), заявку удаляем.
+        await SetAvailable(app, markerJudge.Id, false);
+        await using (var db = app.Db())
+        {
+            var markerRow = await db.CheckRequests.FindAsync(markerCheck.Id);
+            if (markerRow != null)
+            {
+                db.CheckRequests.Remove(markerRow);
+                await db.SaveChangesAsync();
+            }
+        }
 
         clock.Advance(TimeSpan.FromMinutes(11));
         await app.Stop(); // процесс остановлен до освобождения; база и дедлайн в БД остаются
@@ -484,6 +628,94 @@ public class AssignmentTimeoutTests
         var reassigned = await Assign(app, http, check.Id, senior2.Id);
         Assert.Equal(senior2.Id, reassigned.JudgeId);
         Assert.Equal(CheckStatus.Escalated, reassigned.Status);
+    }
+
+    // Антипинг-понг: освобождённая по сроку работа не возвращается прежнему судье
+    // от диспетчера, пока её не возьмёт другой судья. Ручное назначение организатора
+    // исключение снимает.
+    [Fact]
+    public async Task ExpiredWork_IsNotRedispatchedToSameJudge_ManualAssignOverrides()
+    {
+        await using var app = await TestApp.CreateDatabase();
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var http = app.Start(timeProvider: clock);
+        var judge1 = await app.AddJudge();
+        var judge2 = await app.AddJudge();
+        var check = await app.AddQueuedCheck();
+        await Assign(app, http, check.Id, judge1.Id);
+
+        clock.Advance(TimeSpan.FromMinutes(11));
+        Assert.Equal(1, await ReleaseExpired(app));
+        var released = await app.ReadCheck(check.Id);
+        Assert.Equal(judge1.Id, released.LastExpiredJudgeId);
+
+        await Dispatch(app);
+        var redispatched = await app.ReadCheck(check.Id);
+        Assert.Equal(CheckStatus.Assigned, redispatched.Status);
+        Assert.Equal(judge2.Id, redispatched.JudgeId);
+
+        // Второй судья тоже не уложился — теперь исключение уже на нём, а ручное
+        // назначение первого организатором работает и снимает метку.
+        clock.Advance(TimeSpan.FromMinutes(11));
+        Assert.Equal(1, await ReleaseExpired(app));
+        Assert.Equal(judge2.Id, (await app.ReadCheck(check.Id)).LastExpiredJudgeId);
+        var manual = await Assign(app, http, check.Id, judge1.Id);
+        Assert.Equal(judge1.Id, manual.JudgeId);
+        Assert.Null(manual.LastExpiredJudgeId);
+    }
+
+    // Основной турнирный сценарий «судья ушёл» при единственном судье роли: работа
+    // остаётся в очереди, а не ходит туда-сюда по кругу в 10 минут. Вернуться судье
+    // можно через повторное включение доступности (явный сигнал «я снова на месте»).
+    [Fact]
+    public async Task ExpiredWork_WithOnlyJudge_StaysQueued_UntilAvailabilityReEnabled()
+    {
+        await using var app = await TestApp.CreateDatabase();
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var http = app.Start(timeProvider: clock);
+        var judge = await app.AddJudge();
+        var check = await app.AddQueuedCheck();
+        await Assign(app, http, check.Id, judge.Id);
+
+        clock.Advance(TimeSpan.FromMinutes(11));
+        Assert.Equal(1, await ReleaseExpired(app));
+        await Dispatch(app);
+        var queued = await app.ReadCheck(check.Id);
+        Assert.Equal(CheckStatus.Queued, queued.Status);
+        Assert.Null(queued.JudgeId);
+        Assert.Equal(judge.Id, queued.LastExpiredJudgeId);
+
+        var enable = await http.PutAsJsonAsync($"/api/judges/{judge.Id}/availability", new { isAvailable = true });
+        Assert.Equal(HttpStatusCode.OK, enable.StatusCode);
+        Assert.Null((await app.ReadCheck(check.Id)).LastExpiredJudgeId);
+
+        await Dispatch(app);
+        var reassigned = await app.ReadCheck(check.Id);
+        Assert.Equal(CheckStatus.Assigned, reassigned.Status);
+        Assert.Equal(judge.Id, reassigned.JudgeId);
+        AssertDeadlineClose(clock.UtcNow.AddMinutes(10), reassigned.StartDeadlineAt, "дедлайн после возврата судьи");
+    }
+
+    // Длительность стадии — серверная настройка, а не две зашитые константы:
+    // с AssignmentStartTimeoutMinutes=5 дедлайн, ответ клиенту и освобождение идут по 5 минутам.
+    [Fact]
+    public async Task AssignmentTimeoutMinutes_IsConfigurable()
+    {
+        await using var app = await TestApp.CreateDatabase();
+        var t0 = DateTimeOffset.UtcNow;
+        var clock = new FakeTimeProvider(t0);
+        var http = app.Start(timeProvider: clock, assignmentStartTimeoutMinutes: 5);
+        var judge = await app.AddJudge();
+        var check = await app.AddQueuedCheck();
+
+        var assigned = await Assign(app, http, check.Id, judge.Id);
+        AssertDeadlineClose(t0.UtcDateTime.AddMinutes(5), assigned.StartDeadlineAt, "дедлайн при настройке 5 минут");
+        var view = await http.GetFromJsonAsync<JsonElement>($"/api/checks/{check.Id}");
+        Assert.Equal(5, view.GetProperty("assignmentTimeoutMinutes").GetDouble());
+
+        clock.Advance(TimeSpan.FromMinutes(5).Add(TimeSpan.FromSeconds(1)));
+        Assert.Equal(1, await ReleaseExpired(app));
+        Assert.Equal(CheckStatus.Queued, (await app.ReadCheck(check.Id)).Status);
     }
 
     // Совместимость со старыми данными: назначение без StartDeadlineAt освобождается
